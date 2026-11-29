@@ -3486,18 +3486,18 @@
         }
       }
     },
-    "Drag to select an area. In Auto, you can also click a window. Press W to open the window chooser, F to capture the whole screen, O to copy text, S for a scrolling capture, R to record, or M to measure. Press Escape to cancel." : {
+    "Drag to select an area. In Auto, you can also click a window. Press W to choose a window, F to capture the whole screen, O to copy text, S for a scrolling capture, R to record, or M to measure. Press Escape to cancel." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Arrastra para seleccionar un área. En Automático también puedes hacer clic en una ventana. Pulsa W para abrir el selector de ventanas, F para capturar toda la pantalla, O para copiar texto, S para una captura con desplazamiento, R para grabar o M para medir. Pulsa Escape para cancelar."
+            "value" : "Arrastra para seleccionar un área. En Automático también puedes hacer clic en una ventana. Pulsa W para seleccionar una ventana, F para capturar toda la pantalla, O para copiar texto, S para una captura con desplazamiento, R para grabar o M para medir. Pulsa Escape para cancelar."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Faites glisser pour sélectionner une zone. En mode Auto, vous pouvez aussi cliquer sur une fenêtre. Appuyez sur W pour ouvrir le sélecteur de fenêtres, F pour capturer tout l’écran, O pour copier le texte, S pour une capture défilante, R pour enregistrer ou M pour mesurer. Appuyez sur Échap pour annuler."
+            "value" : "Faites glisser pour sélectionner une zone. En mode Auto, vous pouvez aussi cliquer sur une fenêtre. Appuyez sur W pour choisir une fenêtre, F pour capturer tout l’écran, O pour copier le texte, S pour une capture défilante, R pour enregistrer ou M pour mesurer. Appuyez sur Échap pour annuler."
           }
         },
         "ja" : {
@@ -3509,13 +3509,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拖动以选择区域。在“自动”模式下也可点击窗口。按 W 打开窗口选择器，按 F 截取整个屏幕，按 O 复制文本，按 S 滚动截图，按 R 录制，按 M 测量。按 Esc 取消。"
+            "value" : "拖动以选择区域。在“自动”模式下也可点击窗口。按 W 选择窗口，按 F 截取整个屏幕，按 O 复制文本，按 S 滚动截图，按 R 录制，按 M 测量。按 Esc 取消。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拖曳以選取區域。在「自動」模式下也可點按視窗。按 W 開啟視窗選擇器，按 F 擷取整個螢幕，按 O 拷貝文字，按 S 捲動截圖，按 R 錄製，按 M 測量。按 Esc 取消。"
+            "value" : "拖曳以選取區域。在「自動」模式下也可點按視窗。按 W 選擇視窗，按 F 擷取整個螢幕，按 O 拷貝文字，按 S 捲動截圖，按 R 錄製，按 M 測量。按 Esc 取消。"
           }
         }
       }
@@ -6582,6 +6582,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在螢幕上選取"
+          }
+        }
+      }
+    },
+    "Select a window on screen (W)" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seleccionar una ventana en pantalla (W)"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisir une fenêtre à l’écran (W)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面上のウインドウを選択（W）"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在屏幕上选择窗口 (W)"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在螢幕上選擇視窗 (W)"
           }
         }
       }
