@@ -86,6 +86,8 @@ final class WindowPointerHitTester {
                 let snapshot: WindowSnapshot?
                 if let cached = self?.cachedSnapshot(target), cached.frame.frame == target.frame {
                     snapshot = cached
+                } else if target.hasPaddedPopupBounds {
+                    snapshot = nil
                 } else {
                     snapshot = try? await store.snapshot(for: target, priority: .prefetch)
                 }
@@ -109,7 +111,9 @@ final class WindowPointerHitTester {
                 didResolve()
             }
         }
-        return !target.requiresMaskForProvisionalHit
+        // A padded menu's WindowServer rectangle also contains its shadow. Only a resolved
+        // menu body can take pointer hits; keyboard cycling and the chooser still list the menu.
+        return !target.isElevatedDisplayCovering && !target.hasPaddedPopupBounds
     }
 
     func close() {

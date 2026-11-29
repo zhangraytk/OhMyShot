@@ -34,7 +34,7 @@ struct WindowPointerHitTesterTests {
     @Test func overlayPassesThroughClearPixelsAndKeepsItsSmallVisibleContent() async {
         let frame = CGRect(x: 2560, y: -378, width: 100, height: 80)
         var overlay = WindowTarget(id: 1, frame: frame, ownerName: "Overlay fixture", title: nil)
-        overlay.requiresMaskForProvisionalHit = true
+        overlay.isElevatedDisplayCovering = true
         let behind = WindowTarget(id: 2, frame: frame, ownerName: "Full screen fixture", title: nil)
         let session = UUID()
         let fixture = image(width: 100, height: 80) { x, y in x < 8 && y < 8 ? 255 : 0 }
@@ -105,7 +105,7 @@ struct WindowPointerHitTesterTests {
         let layout = DisplayTopology.currentLayout()
         let windows = WindowCatalog.snapshot(layout: layout, excludingPID: nil)
         let index = try #require(windows.firstIndex {
-            $0.ownerName == "ChatGPT" && $0.requiresMaskForProvisionalHit
+            $0.ownerName == "ChatGPT" && $0.isElevatedDisplayCovering
         })
         let overlay = windows[index]
         let display = try #require(overlay.display(in: layout))

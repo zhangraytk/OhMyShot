@@ -251,7 +251,7 @@ final class CaptureCoordinator {
                         choice, area: rect, display: display, frozen: frozen,
                         app: app, title: title, copiesToClipboard: copiesToClipboard, desktopHide: desktopHide
                     )
-                case .allInOneWindowSnapshots(let snapshots, let action, let clipTo, let area, let display, let attribution, let modifiers):
+                case .allInOneWindowSnapshots(let snapshots, let action, let area, let display, let attribution, let modifiers):
                     desktopHide?.release()
                     if let area {
                         noteLastArea(area)
@@ -259,7 +259,7 @@ final class CaptureCoordinator {
                     }
                     Task {
                         await deliverWindowSnapshots(
-                            snapshots, clipTo: clipTo, attribution: attribution, modifiers: modifiers, copiesToClipboard: copiesToClipboard,
+                            snapshots, attribution: attribution, modifiers: modifiers, copiesToClipboard: copiesToClipboard,
                             followUp: CaptureFollowUp(action: action)
                         )
                     }
@@ -316,19 +316,16 @@ final class CaptureCoordinator {
     }
 
     private func deliverWindowSnapshots(
-        _ snapshots: [WindowSnapshot], clipTo: DisplayInfo?, attribution: WindowTarget, modifiers: NSEvent.ModifierFlags,
+        _ snapshots: [WindowSnapshot], attribution: WindowTarget, modifiers: NSEvent.ModifierFlags,
         copiesToClipboard: Bool, followUp: CaptureFollowUp
     ) async {
         guard let front = snapshots.last else { return followUp.finish(nil) }
 
         var frame = front.frame
-        var pictureFrame = front.pictureFrame
-        let scale: CGFloat
-        if snapshots.count == 1 {
-            scale = front.pixelsPerPoint
-        } else {
+        let pictureFrame = snapshots.reduce(CGRect.null) { $0.union($1.pictureFrame) }
+        let scale = snapshots.map(\.pixelsPerPoint).max() ?? 1
+        if snapshots.count > 1 {
             let sharpest = snapshots.reversed().max { $0.pixelsPerPoint < $1.pixelsPerPoint } ?? front
-            scale = sharpest.pixelsPerPoint
             let parts = snapshots.map { ($0.frame.image, $0.frame.frame, $0.pictureFrame) }
             guard let composite = ScreenCapturer.compositeWindowPictures(parts, scale: scale, displayID: sharpest.frame.displayID) else {
                 Log.capture.error("Window snapshot composition failed for \(attribution.ownerName, privacy: .private)")
@@ -336,17 +333,6 @@ final class CaptureCoordinator {
                 return followUp.finish(nil)
             }
             frame = composite
-            pictureFrame = snapshots.reduce(CGRect.null) { $0.union($1.pictureFrame) }
-        }
-        // As with a live window capture, keep the native shadow when the window itself fits.
-        if let clipTo, !clipTo.frame.contains(frame.frame) {
-            guard let clipped = frame.cropped(to: clipTo.frame, mappedFrom: pictureFrame, pixelsPerPoint: scale) else {
-                Log.capture.error("Window snapshot crop failed for \(attribution.ownerName, privacy: .private)")
-                reportCaptureFailure()
-                return followUp.finish(nil)
-            }
-            frame = CapturedFrame(image: clipped.image, hdrImage: clipped.hdrImage, displayID: clipTo.id, frame: clipped.frame)
-            pictureFrame = clipped.frame
         }
         let background = await windowBackground(
             for: frame, optionHeld: modifiers.contains(.option), pixelsPerPoint: scale, pictureFrame: pictureFrame
@@ -740,7 +726,9 @@ final class CaptureCoordinator {
             guard let self, !overlay.isActive else { desktopHide?.release(); followUp.finish(nil); return }
             configureCaptureOverlay()
             overlay.begin(
-                mode: mode, choosing: area, includingOwnWindowID: includingLauncherWindowID, transientCaptureWantsHDR: wantsHDR
+                mode: mode,
+                options: .init(windowSelectionSnapshots: .init(shadow: settings.windowShadow, showsCursor: settings.screenshotShowsCursor)),
+                choosing: area, includingOwnWindowID: includingLauncherWindowID, transientCaptureWantsHDR: wantsHDR
             ) { [weak self] outcome in
                 guard let self else { desktopHide?.release(); return followUp.finish(nil) }
                 let transientSnapshots = overlay.transientCaptureSnapshots
@@ -763,10 +751,24 @@ final class CaptureCoordinator {
                     // A window is captured on its own, frozen or not: with its shadow and its transparent
                     // corners, which the frozen screen does not have.
                     desktopHide?.release()
-                    Task { await self.captureWindow(target, copiesToClipboard: copiesToClipboard, followUp: followUp, modifiers: modifiers) }
+                    let pregrab = overlay.pregrabbedWindow(for: target)
+                    let fallback = overlay.frozenWindowSnapshot(for: target)
+                    Task {
+                        await self.captureWindow(
+                            target, copiesToClipboard: copiesToClipboard, followUp: followUp,
+                            modifiers: modifiers, pregrab: pregrab, fallback: fallback
+                        )
+                    }
                 case .windows(let targets, let modifiers):
                     desktopHide?.release()
-                    Task { await self.captureWindows(targets, copiesToClipboard: copiesToClipboard, followUp: followUp, modifiers: modifiers) }
+                    let pregrabs = targets.compactMap { overlay.pregrabbedWindow(for: $0) }
+                    let fallbacks = targets.compactMap { overlay.frozenWindowSnapshot(for: $0) }
+                    Task {
+                        await self.captureWindows(
+                            targets, copiesToClipboard: copiesToClipboard, followUp: followUp,
+                            modifiers: modifiers, selectionPixels: (pregrabs, fallbacks)
+                        )
+                    }
                 case .color(let color, let point, _, let modifiers, let keyboard):
                     desktopHide?.release()
                     onColor?(color, point, modifiers, keyboard)
@@ -789,15 +791,30 @@ final class CaptureCoordinator {
     /// windows; `modifiers` with Option, as the window was clicked, takes it the other way round.
     private func captureWindow(
         _ target: WindowTarget, copiesToClipboard: Bool = true, followUp: CaptureFollowUp = .none,
-        modifiers: NSEvent.ModifierFlags = []
+        modifiers: NSEvent.ModifierFlags = [], pregrab: WindowSnapshot? = nil, fallback: WindowSnapshot? = nil
     ) async {
         let probe = LatencyProbe("capture.window")
         do {
-            let frame = try await capturer.captureWindow(target, shadow: settings.windowShadow, layout: displays.layout, showsCursor: settings.screenshotShowsCursor)
+            if target.isOnScreenPopup || pregrab != nil || fallback != nil {
+                let snapshot = try await captureSelectionSnapshot(target, pregrab: pregrab, fallback: fallback)
+                probe.end()
+                let background = await windowBackground(
+                    for: snapshot.frame, optionHeld: modifiers.contains(.option),
+                    pixelsPerPoint: snapshot.pixelsPerPoint, pictureFrame: snapshot.pictureFrame
+                )
+                await deliver(
+                    snapshot.frame, appName: target.ownerName, windowTitle: target.title,
+                    copiesToClipboard: copiesToClipboard, background: background,
+                    pixelsPerPoint: snapshot.pixelsPerPoint, followUp: followUp
+                )
+                return
+            }
+            let frame = try await capturer.captureWindow(
+                target, shadow: settings.windowShadow, layout: displays.layout, showsCursor: settings.screenshotShowsCursor
+            )
             let captureScale = displays.layout.display(id: frame.displayID)?.pixelsPerPoint ?? frame.pixelsPerPoint
             probe.end()
             let background = await windowBackground(for: frame, optionHeld: modifiers.contains(.option), pixelsPerPoint: captureScale)
-            // The display's scale: the capture is larger than the window's frame by its shadow.
             await deliver(
                 frame, appName: target.ownerName, windowTitle: target.title, copiesToClipboard: copiesToClipboard, background: background,
                 pixelsPerPoint: captureScale, followUp: followUp
@@ -812,20 +829,67 @@ final class CaptureCoordinator {
         }
     }
 
+    private func captureSelectionSnapshot(
+        _ target: WindowTarget, pregrab: WindowSnapshot?, fallback: WindowSnapshot?
+    ) async throws -> WindowSnapshot {
+        if let snapshot = pregrab ?? (target.isFocusSensitiveWindow ? fallback : nil) { return snapshot }
+        do {
+            return try await capturer.captureWindowSelectionSnapshot(
+                target, shadow: settings.windowShadow, layout: displays.layout, showsCursor: settings.screenshotShowsCursor
+            )
+        } catch {
+            try Task.checkCancellation()
+            guard let fallback else { throw error }
+            return fallback
+        }
+    }
+
     private func captureWindows(
-        _ targets: [WindowTarget], copiesToClipboard: Bool = true, followUp: CaptureFollowUp = .none, modifiers: NSEvent.ModifierFlags = []
+        _ targets: [WindowTarget], copiesToClipboard: Bool = true, followUp: CaptureFollowUp = .none,
+        modifiers: NSEvent.ModifierFlags = [],
+        selectionPixels: (pregrabs: [WindowSnapshot], fallbacks: [WindowSnapshot])? = nil
     ) async {
         guard let first = targets.first else { return followUp.finish(nil) }
         if targets.count == 1 {
-            await captureWindow(first, copiesToClipboard: copiesToClipboard, followUp: followUp, modifiers: modifiers)
+            await captureWindow(
+                first, copiesToClipboard: copiesToClipboard, followUp: followUp, modifiers: modifiers,
+                pregrab: selectionPixels?.pregrabs.first, fallback: selectionPixels?.fallbacks.first
+            )
             return
         }
         let probe = LatencyProbe("capture.window")
         do {
-            let frame = try await capturer.captureWindows(targets, shadow: settings.windowShadow, layout: displays.layout, showsCursor: settings.screenshotShowsCursor)
+            let frame: CapturedFrame
+            let scale: CGFloat?
+            let pictureFrame: CGRect?
+            if let selectionPixels {
+                var snapshots: [WindowSnapshot] = []
+                for target in targets {
+                    snapshots.append(try await captureSelectionSnapshot(
+                        target,
+                        pregrab: selectionPixels.pregrabs.first { $0.target.id == target.id },
+                        fallback: selectionPixels.fallbacks.first { $0.target.id == target.id }
+                    ))
+                }
+                guard let sharpest = snapshots.max(by: { $0.pixelsPerPoint < $1.pixelsPerPoint }),
+                      let composite = ScreenCapturer.compositeWindowPictures(
+                        snapshots.map { ($0.frame.image, $0.frame.frame, $0.pictureFrame) },
+                        scale: sharpest.pixelsPerPoint, displayID: sharpest.frame.displayID
+                      ) else { throw CaptureError.emptyResult }
+                frame = composite
+                scale = sharpest.pixelsPerPoint
+                pictureFrame = snapshots.reduce(CGRect.null) { $0.union($1.pictureFrame) }
+            } else {
+                frame = try await capturer.captureWindows(
+                    targets, shadow: settings.windowShadow, layout: displays.layout, showsCursor: settings.screenshotShowsCursor
+                )
+                scale = displays.layout.display(id: frame.displayID)?.pixelsPerPoint
+                pictureFrame = nil
+            }
             probe.end()
-            let scale = displays.layout.display(id: frame.displayID)?.pixelsPerPoint
-            let background = await windowBackground(for: frame, optionHeld: modifiers.contains(.option), pixelsPerPoint: scale)
+            let background = await windowBackground(
+                for: frame, optionHeld: modifiers.contains(.option), pixelsPerPoint: scale, pictureFrame: pictureFrame
+            )
             await deliver(
                 frame, appName: first.ownerName, windowTitle: first.title, copiesToClipboard: copiesToClipboard, background: background,
                 pixelsPerPoint: scale, followUp: followUp

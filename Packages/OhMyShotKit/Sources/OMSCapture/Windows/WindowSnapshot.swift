@@ -1,6 +1,7 @@
 import CoreGraphics
 import Darwin
 import Foundation
+import OMSCore
 
 /// The pixels and their screen mapping, frozen together for one overlay session.
 nonisolated public struct WindowSnapshot: Sendable {
@@ -10,6 +11,20 @@ nonisolated public struct WindowSnapshot: Sendable {
     public let pictureFrame: CGRect
     public let pixelsPerPoint: CGFloat
     public let capturedAt: Date
+    let isFrozenDisplayCrop: Bool
+
+    init(
+        sessionID: UUID, target: WindowTarget, frame: CapturedFrame, pictureFrame: CGRect,
+        pixelsPerPoint: CGFloat, capturedAt: Date, isFrozenDisplayCrop: Bool = false
+    ) {
+        self.sessionID = sessionID
+        self.target = target
+        self.frame = frame
+        self.pictureFrame = pictureFrame
+        self.pixelsPerPoint = pixelsPerPoint
+        self.capturedAt = capturedAt
+        self.isFrozenDisplayCrop = isFrozenDisplayCrop
+    }
 }
 
 @MainActor
