@@ -282,6 +282,7 @@ public final class OverlayController {
     /// thread once the overlay has input, so neither its panels nor its frozen frame wait for the window list.
     private var hoverWindows: [WindowTarget] = []
     private var hoverCatalogRequested = false
+    private var hoverCatalogRequestID = UUID()
     /// The window highlighted under the pointer while All-In-One has nothing chosen and no button is down.
     private var hovered: HoveredWindow?
     /// The window under the press, which the release frames while the press stays a click.
@@ -437,6 +438,7 @@ public final class OverlayController {
         keyDisplayID = nil
         hoverWindows = []
         hoverCatalogRequested = false
+        hoverCatalogRequestID = UUID()
         hovered = nil
         pressedWindow = nil
         allInOneSelectedWindows = []
@@ -689,6 +691,8 @@ public final class OverlayController {
         guard isAllInOne, !allInOneAreaOnly, !hoverCatalogRequested, windowPicker == nil,
               entries.values.allSatisfy({ $0.view.mode == .area }) else { return }
         hoverCatalogRequested = true
+        let requestID = UUID()
+        hoverCatalogRequestID = requestID
         let session = self.session, layout = currentLayout
         let probe = LatencyProbe("overlay.windows")
         Task { [weak self] in
@@ -696,7 +700,7 @@ public final class OverlayController {
                 WindowCatalog.snapshot(layout: layout, excludingPID: getpid())
             }.value
             probe.end()
-            guard let self, isActive, session == self.session, windowPicker == nil else { return }
+            guard let self, isActive, session == self.session, hoverCatalogRequestID == requestID, windowPicker == nil else { return }
             hoverWindows = windows
             if let display, let start {
                 startWindowPrefetch(windows, on: display, near: start)
@@ -777,6 +781,7 @@ public final class OverlayController {
     }
 
     func injectHoverWindows(_ targets: [WindowTarget]) {
+        hoverCatalogRequestID = UUID()
         hoverWindows = targets
         hoverCatalogRequested = true
     }
