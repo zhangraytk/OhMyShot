@@ -264,6 +264,11 @@ struct OverlayMultiDisplayAndAllInOneTests {
         controller.overlayView(view, didPressAt: point)
         controller.overlayView(view, didReleaseWith: [])
         let setup = try #require(controller.allInOneSetup)
+        for _ in 0..<100 where !view.debugWindowPreviewUses(original.image) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(view.debugWindowPreviewUses(original.image))
+        #expect(view.debugWindowPreviewIsAboveDimming)
         _ = setup.debugAct("return")
         for _ in 0..<100 where outcome == nil { try await Task.sleep(for: .milliseconds(2)) }
 

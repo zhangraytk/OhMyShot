@@ -170,6 +170,8 @@ final class OverlayView: NSView {
     private let backdrop = CALayer()
     private let transientContent = CALayer()
     private let room = CAShapeLayer()
+    private let windowPreviewLayer = CALayer()
+    private var windowPreviews: [WindowSnapshot] = []
     private let outline = CAShapeLayer()
     private let border = CAShapeLayer()
     /// The edges of the selection that snapped to text, drawn over `border` in the accent.
@@ -391,6 +393,40 @@ final class OverlayView: NSView {
         }
     }
 
+    /// Places native window pixels over the immutable desktop and clips them at the display edges.
+    func showWindowPreviews(_ snapshots: [WindowSnapshot]) {
+        let visible = snapshots.filter { !($0.pictureFrame.intersection(display.frame).isEmpty) }
+        guard visible.count != windowPreviews.count || !zip(visible, windowPreviews).allSatisfy({ current, previous in
+            current.frame.image === previous.frame.image && current.pictureFrame == previous.pictureFrame
+                && current.pixelsPerPoint == previous.pixelsPerPoint
+        }) else { return }
+        windowPreviews = visible
+        withoutAnimation {
+            windowPreviewLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
+            for snapshot in visible {
+                let image = CALayer()
+                image.contents = snapshot.frame.image
+                image.contentsScale = snapshot.pixelsPerPoint
+                image.contentsGravity = .resize
+                image.frame = local(snapshot.pictureFrame)
+                windowPreviewLayer.addSublayer(image)
+            }
+        }
+    }
+
+    var debugWindowPreviewFrames: [CGRect] { windowPreviewLayer.sublayers?.map(\.frame) ?? [] }
+    var debugWindowPreviewCount: Int { windowPreviewLayer.sublayers?.count ?? 0 }
+    func debugWindowPreviewUses(_ image: CGImage) -> Bool {
+        windowPreviews.contains { $0.frame.image === image }
+    }
+    var debugWindowPreviewIsAboveDimming: Bool {
+        guard let layers = layer?.sublayers,
+              let dimmingIndex = layers.firstIndex(where: { $0 === room }),
+              let previewIndex = layers.firstIndex(where: { $0 === windowPreviewLayer }),
+              let outlineIndex = layers.firstIndex(where: { $0 === outline }) else { return false }
+        return dimmingIndex < previewIndex && previewIndex < outlineIndex
+    }
+
     var debugTransientPatchCount: Int { transientContent.sublayers?.count ?? 0 }
     var debugTransientPatchFrames: [CGRect] { transientContent.sublayers?.map(\.frame) ?? [] }
     var debugTransientContentIsBelowDimmingAndSelection: Bool {
@@ -478,6 +514,8 @@ final class OverlayView: NSView {
         }
         withoutAnimation {
             backdrop.contents = nil
+            windowPreviews = []
+            windowPreviewLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
             loupeImage.contents = nil
             hintPill.layer.isHidden = true
             lockedOutline.path = nil
@@ -1464,7 +1502,9 @@ final class OverlayView: NSView {
         // Over what a frame set up for its next step draws on this view (its views lie over this view's own layers),
         // and over the lens raised there.
         keyList.layer.zPosition = 2
-        for sublayer in [backdrop, transientContent, room, outline, border, snapEdges, lockedOutline, lockedBorder, crosshairOutline, crosshair, loupeShadow, loupe, loupeRim, hintPill.layer, sizePill.layer, loupePill.layer, keyList.layer] {
+        windowPreviewLayer.frame = bounds
+        windowPreviewLayer.masksToBounds = true
+        for sublayer in [backdrop, transientContent, room, windowPreviewLayer, outline, border, snapEdges, lockedOutline, lockedBorder, crosshairOutline, crosshair, loupeShadow, loupe, loupeRim, hintPill.layer, sizePill.layer, loupePill.layer, keyList.layer] {
             root.addSublayer(sublayer)
         }
         withoutAnimation {

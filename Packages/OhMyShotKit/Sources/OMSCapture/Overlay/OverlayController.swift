@@ -1513,21 +1513,33 @@ extension OverlayController {
     }
 
     private func updateHoverSnapshot(for target: WindowTarget?) {
+        renderWindowPreviews(hovering: target)
         guard hoverSnapshotTarget != target else { return }
         cancelHoverSnapshot()
         guard let target, let snapshotStore else { return }
         hoverSnapshotTarget = target
+        guard snapshotStore.cached(target) == nil else { return }
         hoverSnapshotTask = Task {
             let probe = LatencyProbe("overlay.window-hover-ready")
             do {
                 try await Task.sleep(for: .milliseconds(120))
                 _ = try await snapshotStore.snapshot(for: target, priority: .prefetch)
                 try Task.checkCancellation()
+                guard hoverSnapshotTarget == target, windowPicker == nil, allInOneSetup == nil else { return }
+                renderWindowPreviews(hovering: target)
                 probe.end()
             } catch {
                 // An explicit selection retries unavailable hover frames at selection priority.
             }
         }
+    }
+
+    private func renderWindowPreviews(hovering target: WindowTarget?) {
+        guard allInOneSetup == nil else { return }
+        let ordered = orderedForComposition(allInOneSelectedWindows)
+        let targets = if let target, !ordered.contains(target) { ordered + [target] } else { ordered }
+        let snapshots = targets.compactMap { snapshotStore?.cached($0) }
+        for entry in entries.values { entry.view.showWindowPreviews(snapshots) }
     }
 
     private func clearSelectionSnapshots(retaining targets: [WindowTarget] = []) {
@@ -1536,6 +1548,7 @@ extension OverlayController {
         setupSnapshots = nil
         deferredCapture = nil
         snapshotStore?.retainPins(for: targets)
+        for entry in entries.values { entry.view.showWindowPreviews([]) }
     }
 
     private func acquireShiftSelectionSnapshots(_ targets: [WindowTarget]) {
@@ -1554,17 +1567,22 @@ extension OverlayController {
             }
             guard !Task.isCancelled else { return }
             self?.selectionSnapshotTask = nil
+            self?.renderWindowPreviews(hovering: self?.hoverSnapshotTarget)
         }
     }
 
-    private func prepareSetupSnapshots(_ setup: AllInOneSetupView, targets: [WindowTarget]) {
-        guard let store = snapshotStore else { return }
+    private func orderedForComposition(_ targets: [WindowTarget]) -> [WindowTarget] {
         let catalog = hoverWindows.isEmpty ? windows : hoverWindows
-        let ordered = targets.enumerated().sorted { left, right in
+        return targets.enumerated().sorted { left, right in
             let leftIndex = catalog.firstIndex { $0.id == left.element.id } ?? Int.max
             let rightIndex = catalog.firstIndex { $0.id == right.element.id } ?? Int.max
             return leftIndex == rightIndex ? left.offset < right.offset : leftIndex > rightIndex
         }.map(\.element)
+    }
+
+    private func prepareSetupSnapshots(_ setup: AllInOneSetupView, targets: [WindowTarget]) {
+        guard let store = snapshotStore else { return }
+        let ordered = orderedForComposition(targets)
         setup.setWindowSnapshotStatus(String(localized: "Loading preview…", bundle: .module))
         selectionSnapshotTask = Task { [weak self, weak setup] in
             do {
@@ -1581,6 +1599,7 @@ extension OverlayController {
                 }
                 selectionSnapshotTask = nil
                 setupSnapshots = snapshots
+                for entry in entries.values { entry.view.showWindowPreviews(snapshots) }
                 setup.setWindowSnapshotStatus(nil)
                 if let deferredCapture {
                     endWithSetupSnapshots(snapshots, action: deferredCapture.action, area: deferredCapture.area, display: deferredCapture.display)
@@ -1736,7 +1755,7 @@ extension OverlayController {
                 entry.view.markSelection(window: pointsAtWindow, areaOnly: allInOneAreaOnly)
             }
         }
-        updateHoverSnapshot(for: drag == nil && allInOneMode == nil && windowPicker == nil ? hovered?.window : nil)
+        updateHoverSnapshot(for: allInOneMode == nil && windowPicker == nil ? shown?.window : nil)
     }
 
     static func displayForSetup(targets: [WindowTarget], in layout: DisplayLayout) -> DisplayInfo? {
