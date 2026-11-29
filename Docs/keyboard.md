@@ -65,13 +65,14 @@ After Space, or in a purpose that starts on windows:
 
 ## All-In-One
 
-Before a selection is made, All-In-One automatically highlights the window under the pointer. Click to frame it as an independent window, or drag to frame the visible screen area.
+In Auto, All-In-One highlights the window under the pointer. Click to frame that window, or drag to frame a screen area. Space and the Auto button keep the selected purpose.
 
 | Key | What it does |
 | --- | --- |
-| A | Locks selection to a plain area and lets go of Text, Scrolling, or Record. Press A or click Area again to return to automatic selection. |
-| W | Opens the window chooser. |
-| Space | Points at a window to capture. Press again to go back to dragging an area. |
+| A or Area | Locks selection to an area and clears Text, Scrolling, or Record. |
+| Auto | Restores automatic selection of windows and areas. |
+| W or Window | Opens the window chooser. |
+| Space | Before a drag, toggles between Auto and Area Only. During a drag, moves the area. |
 | Tab, Shift-Tab | Cycle windows on the active display in automatic selection. |
 | Return | Frames the highlighted window or the windows selected with Shift-click. |
 | F | Captures the whole screen. |
@@ -94,6 +95,7 @@ Once an area is framed:
 | B | On a frozen screen, fits the area to the edges of what it holds, as Measure fits a box. |
 | B again, Command-Z | Put back the area as it was before B. |
 | Tab | Goes to the width and height, to type them. |
+| Delete, Space, W | Clear the frame and return to area selection, point at a window on screen, or open the window chooser, respectively. |
 | Q | Opens the next QR code's or barcode's card, when codes were found in the area. |
 | ? | Shows these keys. |
 | Escape | Ends an adjustment, then cancels. |
