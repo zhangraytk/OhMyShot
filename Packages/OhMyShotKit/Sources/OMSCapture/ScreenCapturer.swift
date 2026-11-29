@@ -95,23 +95,21 @@ public final class ScreenCapturer {
             try Task.checkCancellation()
             let windows = try await windows(refreshing: refreshing)
             try Task.checkCancellation()
-            return WindowCatalog.choices(from: windows, layout: layout).map { choice in
-                let target = choice.target
-                return WindowCatalog.Choice(
-                    target: WindowTarget(id: target.id, frame: target.frame, ownerName: target.ownerName, title: target.title, pid: choice.processID),
-                    processID: choice.processID, isOnScreen: choice.isOnScreen
-                )
-            }
+            return WindowCatalog.choices(from: windows, layout: layout)
         }
 
         func capture(_ target: WindowTarget) async throws -> WindowSnapshot {
+            try await capture(target, showsCursor: showsCursor)
+        }
+
+        func capture(_ target: WindowTarget, showsCursor: Bool, refreshing: Bool = false) async throws -> WindowSnapshot {
             try Task.checkCancellation()
             let matches: (SCWindow) -> Bool = {
                 Self.matches(target, id: $0.windowID, pid: $0.owningApplication?.processID)
             }
-            var window = try await windows().first(where: matches)
+            var window = try await windows(refreshing: refreshing).first(where: matches)
             try Task.checkCancellation()
-            if window == nil {
+            if window == nil, !refreshing {
                 // An automatic refresh is bounded for the session. Explicit chooser reloads have their own budget.
                 let refresh = !didRefreshOnMiss
                 didRefreshOnMiss = true
@@ -125,8 +123,8 @@ public final class ScreenCapturer {
             let currentBounds = try Self.currentBounds(of: target, expectedPID: target.pid ?? window.owningApplication?.processID)
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let frame = try await ScreenCapturer.captureNativeWindow(
-                window, target: target, filter: filter, shadow: shadow, layout: layout, showsCursor: showsCursor,
-                currentBounds: currentBounds
+                window, target: target, filter: filter, shadow: shadow && !target.hasPaddedPopupBounds, layout: layout,
+                showsCursor: showsCursor, currentBounds: currentBounds
             )
             let capturedAt = Date()
             try Task.checkCancellation()
