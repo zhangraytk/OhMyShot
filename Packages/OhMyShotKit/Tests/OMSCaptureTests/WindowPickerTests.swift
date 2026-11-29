@@ -118,6 +118,33 @@ struct WindowPickerTests {
         #expect(captured == game.target && !panel.isVisible)
     }
 
+    @Test func choosingHandsOffTheSameNativePixelsThatMadeThePreview() async throws {
+        let original = try frame(width: 960)
+        let replacement = try frame(width: 800)
+        let game = game
+        let id = UUID()
+        var captures = 0
+        let picker = WindowPickerController(layout: layout, recording: nil, preferredProcessID: game.processID,
+                                            load: { [game] }, preview: { _ in replacement })
+        defer { picker.close() }
+        picker.previewSnapshot = { target in
+            captures += 1
+            let native = CapturedFrame(image: captures == 1 ? original : replacement, hdrImage: nil,
+                                       displayID: self.main.id, frame: target.frame)
+            return WindowSnapshot(sessionID: id, target: target, frame: native, pictureFrame: target.frame,
+                                  pixelsPerPoint: 2, capturedAt: Date())
+        }
+        var handedOff: CGImage?
+        picker.onChoose = { [weak picker] _, _, _ in handedOff = picker?.confirmedSnapshot?.frame.image }
+        await picker.reload().value
+        let chooser = try #require(picker.window?.contentView)
+        let capture = try #require(descendants(of: chooser).compactMap { $0 as? NSButton }.first { $0.title == "Capture" })
+        #expect(picker.confirmedSnapshot?.frame.image === original)
+        capture.performClick(nil)
+        #expect(handedOff === original)
+        #expect(captures == 1)
+    }
+
     @Test func aLatePreviewCannotReplaceTheNewlyChosenApp() async throws {
         let game = game, browser = browser, firstImage = try frame(width: 960), secondImage = try frame(width: 800)
         let started = AsyncStream<Void>.makeStream()

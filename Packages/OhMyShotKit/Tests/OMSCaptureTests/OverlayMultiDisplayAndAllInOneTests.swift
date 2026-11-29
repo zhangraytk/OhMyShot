@@ -43,6 +43,65 @@ struct OverlayMultiDisplayAndAllInOneTests {
         return controller
     }
 
+    @Test func startupPrefetchPrioritizesUnobscuredWindowsWithinThePointerDisplaysBudget() {
+        let display = Self.displayA
+        func window(_ id: CGWindowID, _ x: CGFloat, _ y: CGFloat, width: CGFloat = 100, height: CGFloat = 100) -> WindowTarget {
+            WindowTarget(id: id, frame: CGRect(x: x, y: y, width: width, height: height), ownerName: "App", title: nil)
+        }
+        let front = window(1, 100_100, 100)
+        let covered = window(2, 100_150, 150)
+        let underPointer = window(3, 100_400, 100)
+        let otherDisplay = window(4, 100_900, 100)
+        let third = window(5, 100_600, 100)
+        let fourth = window(6, 100_100, 400)
+        let tooLarge = window(7, 100_000, 500, width: 4_000, height: 4_000)
+        let pointer = CGPoint(x: 100_450, y: 150)
+        #expect(OverlayController.startupWindowTargets(
+            [front, covered, underPointer, otherDisplay, tooLarge, third, fourth], on: display, near: pointer, shadow: true
+        ) == [underPointer, front, third])
+    }
+
+    @Test func confirmingAWindowReusesTheStartupRequestAlreadyInFlight() async throws {
+        let controller = try makeController()
+        defer { controller.cancel() }
+        controller.freezesScreen = false
+        var outcome: OverlayController.Outcome?
+        controller.begin(options: .init(allInOne: .init())) { outcome = $0 }
+        let pixels = try Self.solidFrame(on: Self.displayA, red: 1, green: 0, blue: 0)
+        let target = WindowTarget(id: 71, frame: CGRect(x: 100_150, y: 220, width: 250, height: 180), ownerName: "App", title: nil)
+        let point = CGPoint(x: target.frame.midX, y: target.frame.midY)
+        var captureCount = 0
+        var finishStartup: CheckedContinuation<Void, Never>?
+        controller.injectWindowSnapshots { sessionID, target in
+            captureCount += 1
+            if captureCount == 1 {
+                await withCheckedContinuation { finishStartup = $0 }
+            }
+            return WindowSnapshot(sessionID: sessionID, target: target, frame: pixels, pictureFrame: target.frame,
+                                  pixelsPerPoint: 2, capturedAt: Date())
+        }
+        defer { finishStartup?.resume() }
+        controller.injectHoverWindows([target])
+        controller.startWindowPrefetch([target], on: Self.displayA, near: point)
+        for _ in 0..<100 where finishStartup == nil { try await Task.sleep(for: .milliseconds(2)) }
+        let resume = try #require(finishStartup)
+        let view = try #require(controller.overlayView(for: Self.displayA.id))
+        controller.overlayView(view, didPressAt: point)
+        controller.overlayView(view, didReleaseWith: [])
+        let setup = try #require(controller.allInOneSetup)
+        _ = setup.debugAct("return")
+        #expect(outcome == nil)
+        finishStartup = nil
+        resume.resume()
+        for _ in 0..<100 where outcome == nil { try await Task.sleep(for: .milliseconds(2)) }
+        guard case .allInOneWindowSnapshots(let snapshots, _, _, _, _, _, _) = outcome else {
+            Issue.record("Expected the startup window snapshot")
+            return
+        }
+        #expect(captureCount == 1)
+        #expect(snapshots.first?.frame.image === pixels.image)
+    }
+
     @Test func automaticWindowIntentLocksToAreaAndNeverReturnsWithinTheSameDrag() throws {
         let controller = try makeController()
         defer { controller.cancel() }
@@ -180,6 +239,41 @@ struct OverlayMultiDisplayAndAllInOneTests {
         default:
             Issue.record("Unexpected capture target")
         }
+    }
+
+    @Test func setupHandsOffTheConfirmedWindowSnapshotEvenWhenSourcePixelsChange() async throws {
+        let controller = try makeController()
+        defer { controller.cancel() }
+        controller.freezesScreen = false
+        var outcome: OverlayController.Outcome?
+        controller.begin(options: .init(allInOne: .init())) { outcome = $0 }
+        let original = try Self.solidFrame(on: Self.displayA, red: 1, green: 0, blue: 0)
+        let replacement = try Self.solidFrame(on: Self.displayA, red: 0, green: 0, blue: 1)
+        var captureCount = 0
+        controller.injectWindowSnapshots { sessionID, target in
+            captureCount += 1
+            let pixels = captureCount == 1 ? original : replacement
+            return WindowSnapshot(sessionID: sessionID, target: target, frame: pixels, pictureFrame: target.frame,
+                                  pixelsPerPoint: 2, capturedAt: Date())
+        }
+        let view = try #require(controller.overlayView(for: Self.displayA.id))
+        let point = CGPoint(x: 100_200, y: 300)
+        let frame = CGRect(x: 100_150, y: 220, width: 250, height: 180)
+        let target = WindowTarget(id: 71, frame: frame, ownerName: "App", title: nil)
+        controller.injectHoverWindows([target])
+        controller.overlayView(view, didPressAt: point)
+        controller.overlayView(view, didReleaseWith: [])
+        let setup = try #require(controller.allInOneSetup)
+        _ = setup.debugAct("return")
+        for _ in 0..<100 where outcome == nil { try await Task.sleep(for: .milliseconds(2)) }
+
+        guard case .allInOneWindowSnapshots(let snapshots, _, let clip, let area, _, let attribution, _) = outcome else {
+            Issue.record("Expected one native window snapshot")
+            return
+        }
+        #expect(snapshots.count == 1 && snapshots.first?.frame.image === original.image)
+        #expect(captureCount == 1)
+        #expect(clip == Self.displayA && area == frame && attribution == target)
     }
 
     /// `U-02`: Choosing multiple windows while All-In-One is in Record mode enters recording setup for their

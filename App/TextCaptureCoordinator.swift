@@ -232,7 +232,7 @@ final class TextCaptureCoordinator {
                 } else {
                     done?(nil)
                 }
-            case .annotated, .color, .record, .scroll, .allInOne, .allInOneWindows, .cancelled:
+            case .annotated, .color, .record, .scroll, .allInOne, .allInOneWindows, .allInOneWindowSnapshots, .cancelled:
                 done?(nil)
             }
         }
@@ -754,7 +754,7 @@ final class TextCaptureCoordinator {
                 } else {
                     done?(nil)
                 }
-            case .annotated, .color, .record, .scroll, .allInOne, .allInOneWindows, .cancelled:
+            case .annotated, .color, .record, .scroll, .allInOne, .allInOneWindows, .allInOneWindowSnapshots, .cancelled:
                 done?(nil)
             }
         }
@@ -876,7 +876,7 @@ final class TextCaptureCoordinator {
                     self?.highlight.show(union)
                     Task { await self?.translate(windows: targets, inPanel: modifiers.contains(.option)) }
                 }
-            case .annotated, .color, .record, .scroll, .allInOne, .allInOneWindows, .cancelled:
+            case .annotated, .color, .record, .scroll, .allInOne, .allInOneWindows, .allInOneWindowSnapshots, .cancelled:
                 break
             }
         }

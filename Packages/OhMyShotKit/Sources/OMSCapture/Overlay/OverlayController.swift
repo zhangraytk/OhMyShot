@@ -39,6 +39,11 @@ public final class OverlayController {
         /// All-In-One's selected windows are framed by the setup bar before the final action. The area is their union
         /// for text and scrolling actions; screenshots use the original targets for native multi-window capture.
         case allInOneWindows(AllInOneChoice, [WindowTarget], CGRect, display: DisplayInfo, frozen: CapturedFrame?)
+        /// Confirmed source pixels, in back-to-front drawing order.
+        case allInOneWindowSnapshots(
+            [WindowSnapshot], action: CaptureAction?, clipTo: DisplayInfo?, area: CGRect?, display: DisplayInfo?,
+            attribution: WindowTarget, modifiers: NSEvent.ModifierFlags
+        )
         case cancelled
 
         /// The area this outcome took, in global points, for L to bring back: a region, All-In-One's area whatever it
@@ -47,6 +52,7 @@ public final class OverlayController {
         public var takenArea: CGRect? {
             switch self {
             case .region(let rect, _, _, _), .allInOne(_, let rect, _, _), .allInOneWindows(_, _, let rect, _, _), .scroll(let rect, _, _): rect
+            case .allInOneWindowSnapshots(_, _, _, let area, _, _, _): area
             case .record(.area(let rect), _, _): rect
             case .record(.display, let display, _): display.frame
             case .record(.window, _, _), .window, .windows, .annotated, .color, .cancelled: nil
@@ -138,6 +144,16 @@ public final class OverlayController {
         }
     }
 
+    public struct WindowSnapshotOptions: Sendable, Equatable {
+        public let shadow: Bool
+        public let showsCursor: Bool
+
+        public init(shadow: Bool, showsCursor: Bool) {
+            self.shadow = shadow
+            self.showsCursor = showsCursor
+        }
+    }
+
     /// What All-In-One's bar offers besides what it always does.
     public struct AllInOneOptions: Sendable, Equatable {
         /// Upload: only while a destination is set up.
@@ -145,9 +161,12 @@ public final class OverlayController {
         /// A Copy chip: not while Settings copy every capture, which Capture then does.
         public var showsCopy: Bool
 
-        public init(offersUpload: Bool = false, showsCopy: Bool = true) {
+        public var windowSnapshots: WindowSnapshotOptions?
+
+        public init(offersUpload: Bool = false, showsCopy: Bool = true, windowSnapshots: WindowSnapshotOptions? = nil) {
             self.offersUpload = offersUpload
             self.showsCopy = showsCopy
+            self.windowSnapshots = windowSnapshots
         }
     }
 
@@ -274,6 +293,17 @@ public final class OverlayController {
     /// Attribution for recording an area framed by a window click.
     private var framed: (window: WindowTarget, area: CGRect)?
     private var windowPicker: WindowPickerController?
+    private let snapshotScheduler = WindowSnapshotScheduler()
+    private var snapshotStore: WindowSnapshotStore?
+    private var loadSnapshotChoices: ((Bool) async throws -> [WindowCatalog.Choice])?
+    private var hoverSnapshotTask: Task<Void, Never>?
+    private var startupSnapshotTask: Task<Void, Never>?
+    private var hoverSnapshotTarget: WindowTarget?
+    private var selectionSnapshotTask: Task<Void, Never>?
+    private var setupSnapshots: [WindowSnapshot]?
+    private var deferredCapture: (action: CaptureAction?, area: CGRect, display: DisplayInfo)?
+    /// An error from an interactive window capture; selecting or confirming the window again lets the user retry.
+    public var onWindowSnapshotError: ((CGRect) -> Void)?
     /// The display whose panel currently holds keyboard focus.
     private(set) var keyDisplayID: CGDirectDisplayID?
     /// False in unit tests so panels never order onto screen or alter the real cursor/activation.
@@ -420,6 +450,14 @@ public final class OverlayController {
         let pointer = NSEvent.mouseLocation
         let layout = currentLayout
         let pointerDisplay = layout.display(at: pointer) ?? layout.primary
+        if let snapshotOptions = self.options.allInOne?.windowSnapshots, !self.options.recapturesLive {
+            let sessionID = UUID()
+            let source = capturer.windowSnapshotSource(
+                sessionID: sessionID, layout: layout, shadow: snapshotOptions.shadow, showsCursor: snapshotOptions.showsCursor
+            )
+            snapshotStore = WindowSnapshotStore(sessionID: sessionID, scheduler: snapshotScheduler, capture: source.capture)
+            loadSnapshotChoices = source.availableWindows
+        }
         if mode == .windowPicker, let pointerDisplay, purpose == .screenshot || purpose == .record {
             hasInput = true
             windowLease = ActiveResources.shared.acquire(.window)
@@ -484,6 +522,9 @@ public final class OverlayController {
                 await self?.loadFrames(for: ordered, session: session, probe: frozen, includingOwnWindowID: requestedOwnWindowID) { [weak self] in
                     self?.takeInput(pointerDisplay: pointerDisplay)
                 }
+            }
+            if mode == .area, framesAhead, chosenAhead == nil, snapshotStore != nil {
+                loadHoverWindows(prefetchingOn: pointerDisplay, near: pointer)
             }
             Task { [weak self] in
                 guard let self, isActive, session == self.session else { return }
@@ -582,7 +623,10 @@ public final class OverlayController {
         }
         // All-In-One highlights the window under the pointer until something is chosen; an area given to `begin` is
         // chosen now.
-        if chosenAhead == nil { loadHoverWindows() }
+        if chosenAhead == nil {
+            loadHoverWindows()
+            if isAllInOne { updateHover(at: pointer) }
+        }
         // An area given to `begin` is framed now: its bar takes the keyboard and the pointer from the overlay.
         if let chosen = chosenAhead {
             chosenAhead = nil
@@ -641,7 +685,7 @@ public final class OverlayController {
     }
 
     /// Reads the windows All-In-One highlights, off the main thread, then highlights the one under the pointer.
-    private func loadHoverWindows() {
+    private func loadHoverWindows(prefetchingOn display: DisplayInfo? = nil, near start: CGPoint? = nil) {
         guard isAllInOne, !allInOneAreaOnly, !hoverCatalogRequested, windowPicker == nil,
               entries.values.allSatisfy({ $0.view.mode == .area }) else { return }
         hoverCatalogRequested = true
@@ -654,6 +698,9 @@ public final class OverlayController {
             probe.end()
             guard let self, isActive, session == self.session, windowPicker == nil else { return }
             hoverWindows = windows
+            if let display, let start {
+                startWindowPrefetch(windows, on: display, near: start)
+            }
             updateHover(at: pointer ?? NSEvent.mouseLocation)
         }
     }
@@ -718,6 +765,16 @@ public final class OverlayController {
 
     /// The active window picker, for tests.
     var activeWindowPicker: WindowPickerController? { windowPicker }
+
+    func injectWindowSnapshots(
+        capture: @escaping @MainActor (UUID, WindowTarget) async throws -> WindowSnapshot
+    ) {
+        let sessionID = UUID()
+        snapshotStore?.close()
+        snapshotStore = WindowSnapshotStore(sessionID: sessionID, scheduler: snapshotScheduler) { target in
+            try await capture(sessionID, target)
+        }
+    }
 
     func injectHoverWindows(_ targets: [WindowTarget]) {
         hoverWindows = targets
@@ -1152,6 +1209,8 @@ public final class OverlayController {
         pressedWindow = nil
         allInOneSelectedWindows = []
         allInOneCaptureWindows = targets
+        clearSelectionSnapshots(retaining: targets)
+        cancelHoverSnapshot()
         for entry in entries.values { entry.view.setSelectedWindows([]) }
         keepOnly(entry)
         let setup = AllInOneSetupView(
@@ -1160,9 +1219,11 @@ public final class OverlayController {
             ratio: sizing ? ratio : nil, windowFrames: targets.map(\.frame), annotates: sizing && purpose == .annotate
         )
         setup.onShapeKept = { [weak self] shape in self?.onKeptShapeChange?(shape) }
-        setup.onAreaAdjusted = { [weak self] _ in
+        setup.onAreaAdjusted = { [weak self, weak setup] _ in
             self?.allInOneCaptureWindows = []
             self?.framed = nil
+            self?.clearSelectionSnapshots()
+            setup?.setWindowSnapshotStatus(nil)
         }
         setup.codeFinder = codes
         setup.edgeTolerance = measureTolerance
@@ -1173,6 +1234,7 @@ public final class OverlayController {
                 self.setup = nil
                 allInOneCaptureWindows = []
                 framed = nil
+                clearSelectionSnapshots()
                 switch target {
                 case .area:
                     returnToAllInOneSelection(mode: .area, from: display)
@@ -1198,6 +1260,7 @@ public final class OverlayController {
                 select(area, startingOn: display, modifiers: [])
             } else if choice == .record {
                 allInOneCaptureWindows = []
+                clearSelectionSnapshots()
                 setup?.removeFromSuperview()
                 setUpRecording(on: display, target: area == display.frame ? .display : .area(area))
             } else {
@@ -1205,6 +1268,7 @@ public final class OverlayController {
             }
         }
         host(setup, in: entry)
+        if !targets.isEmpty { prepareSetupSnapshots(setup, targets: targets) }
         return true
     }
 
@@ -1277,6 +1341,16 @@ public final class OverlayController {
 
     /// Ends All-In-One with what to do with `area`: on a frozen screen, the area as it was frozen goes along.
     private func endAllInOne(_ choice: AllInOneChoice, _ area: CGRect, on display: DisplayInfo) {
+        if case .screenshot(let action) = choice, snapshotStore != nil, !allInOneCaptureWindows.isEmpty,
+           let setup = allInOneSetup {
+            if let setupSnapshots {
+                endWithSetupSnapshots(setupSnapshots, action: action, area: area, display: display)
+            } else {
+                deferredCapture = (action, area, display)
+                if selectionSnapshotTask == nil { prepareSetupSnapshots(setup, targets: allInOneCaptureWindows) }
+            }
+            return
+        }
         let frozen = holdsStill ? frozenArea(area, on: [display]) : nil
         Log.capture.notice("All-In-One \(String(describing: choice), privacy: .public) on \(NSStringFromRect(area), privacy: .public)")
         if allInOneCaptureWindows.isEmpty {
@@ -1315,6 +1389,12 @@ public final class OverlayController {
         guard isActive else { return }
         windowPicker?.close()
         windowPicker = nil
+        cancelHoverSnapshot()
+        cancelStartupSnapshots()
+        clearSelectionSnapshots()
+        snapshotStore?.close()
+        snapshotStore = nil
+        loadSnapshotChoices = nil
         isActive = false
         options = SessionOptions()
         allInOneMode = nil
@@ -1367,6 +1447,180 @@ public final class OverlayController {
             transientCaptureSnapshots = []
             captureOwnWindowID = nil
             captureTransientWantsHDR = false
+        }
+    }
+}
+
+// MARK: - All-In-One window pixels
+
+extension OverlayController {
+    /// Bounds are a conservative overlap estimate for startup priority only. All candidates remain selectable.
+    static func startupWindowTargets(
+        _ windows: [WindowTarget], on display: DisplayInfo, near pointer: CGPoint, shadow: Bool
+    ) -> [WindowTarget] {
+        let visible = windows.map { $0.frame.intersection(display.frame) }
+        let clear = windows.indices.filter { index in
+            let part = visible[index]
+            return !part.isEmpty && !part.isNull
+                && !visible[..<index].contains { !$0.intersection(part).isEmpty }
+        }
+        let underPointer = clear.first { visible[$0].contains(pointer) }
+        let order = underPointer.map { [$0] + clear.filter { $0 != underPointer } } ?? clear
+        let allowance: CGFloat = shadow ? 128 : 0
+        var remainingPixels: CGFloat = 12_000_000
+        var targets: [WindowTarget] = []
+        for index in order {
+            let target = windows[index]
+            let width = ceil((target.frame.width + allowance) * display.pixelsPerPoint)
+            let height = ceil((target.frame.height + allowance) * display.pixelsPerPoint)
+            let pixels = width * height
+            guard pixels.isFinite, pixels > 0, pixels <= remainingPixels else { continue }
+            targets.append(target)
+            remainingPixels -= pixels
+            if targets.count == 3 { break }
+        }
+        return targets
+    }
+
+    func startWindowPrefetch(_ windows: [WindowTarget], on display: DisplayInfo, near pointer: CGPoint) {
+        guard !allInOneAreaOnly, allInOneMode == nil, drag == nil, allInOneSetup == nil, windowPicker == nil,
+              let store = snapshotStore else { return }
+        let targets = Self.startupWindowTargets(windows, on: display, near: pointer, shadow: options.allInOne?.windowSnapshots?.shadow ?? false)
+        guard !targets.isEmpty else { return }
+        cancelStartupSnapshots()
+        startupSnapshotTask = Task {
+            let probe = LatencyProbe("overlay.window-startup-prefetch")
+            defer { probe.end() }
+            for target in targets {
+                guard !Task.isCancelled else { return }
+                if let snapshot = try? await store.snapshot(for: target, priority: .prefetch) {
+                    guard !Task.isCancelled else { return }
+                    store.retainStartupSnapshot(snapshot)
+                }
+            }
+        }
+    }
+
+    private func cancelStartupSnapshots() {
+        startupSnapshotTask?.cancel()
+        startupSnapshotTask = nil
+    }
+
+    private func cancelHoverSnapshot() {
+        hoverSnapshotTask?.cancel()
+        hoverSnapshotTask = nil
+        hoverSnapshotTarget = nil
+    }
+
+    private func updateHoverSnapshot(for target: WindowTarget?) {
+        guard hoverSnapshotTarget != target else { return }
+        cancelHoverSnapshot()
+        guard let target, let snapshotStore else { return }
+        hoverSnapshotTarget = target
+        hoverSnapshotTask = Task {
+            let probe = LatencyProbe("overlay.window-hover-ready")
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+                _ = try await snapshotStore.snapshot(for: target, priority: .prefetch)
+                try Task.checkCancellation()
+                probe.end()
+            } catch {
+                // An explicit selection retries unavailable hover frames at selection priority.
+            }
+        }
+    }
+
+    private func clearSelectionSnapshots(retaining targets: [WindowTarget] = []) {
+        selectionSnapshotTask?.cancel()
+        selectionSnapshotTask = nil
+        setupSnapshots = nil
+        deferredCapture = nil
+        snapshotStore?.retainPins(for: targets)
+    }
+
+    private func acquireShiftSelectionSnapshots(_ targets: [WindowTarget]) {
+        clearSelectionSnapshots(retaining: targets)
+        guard let store = snapshotStore, !targets.isEmpty else { return }
+        selectionSnapshotTask = Task { [weak self] in
+            do {
+                for target in targets {
+                    let snapshot = try await store.snapshot(for: target, priority: .selection)
+                    try Task.checkCancellation()
+                    try store.pin(snapshot)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.onWindowSnapshotError?(targets[0].frame)
+            }
+            guard !Task.isCancelled else { return }
+            self?.selectionSnapshotTask = nil
+        }
+    }
+
+    private func prepareSetupSnapshots(_ setup: AllInOneSetupView, targets: [WindowTarget]) {
+        guard let store = snapshotStore else { return }
+        let catalog = hoverWindows.isEmpty ? windows : hoverWindows
+        let ordered = targets.enumerated().sorted { left, right in
+            let leftIndex = catalog.firstIndex { $0.id == left.element.id } ?? Int.max
+            let rightIndex = catalog.firstIndex { $0.id == right.element.id } ?? Int.max
+            return leftIndex == rightIndex ? left.offset < right.offset : leftIndex > rightIndex
+        }.map(\.element)
+        setup.setWindowSnapshotStatus(String(localized: "Loading preview…", bundle: .module))
+        selectionSnapshotTask = Task { [weak self, weak setup] in
+            do {
+                var snapshots: [WindowSnapshot] = []
+                for target in ordered {
+                    let snapshot = try await store.snapshot(for: target, priority: .selection)
+                    try Task.checkCancellation()
+                    try store.pin(snapshot)
+                    snapshots.append(snapshot)
+                }
+                guard let self, let setup, self.setup === setup, store === snapshotStore else { return }
+                guard setup.updateConfirmedWindowGeometry(snapshots.map(\.frame.frame)) else {
+                    throw CaptureError.windowNotFound(ordered[0].id)
+                }
+                selectionSnapshotTask = nil
+                setupSnapshots = snapshots
+                setup.setWindowSnapshotStatus(nil)
+                if let deferredCapture {
+                    endWithSetupSnapshots(snapshots, action: deferredCapture.action, area: deferredCapture.area, display: deferredCapture.display)
+                }
+            } catch {
+                guard let self, let setup, self.setup === setup, store === snapshotStore, !Task.isCancelled else { return }
+                clearSelectionSnapshots()
+                let message = (error as? WindowSnapshotStore.StoreError) == .budgetExceeded
+                    ? String(localized: "Window capture exceeds the memory budget. Choose fewer or smaller windows.", bundle: .module)
+                    : String(localized: "Window capture unavailable. Confirm to try again.", bundle: .module)
+                setup.setWindowSnapshotStatus(message)
+                VoiceOver.announce(message, from: setup)
+            }
+        }
+    }
+
+    private func endWithSetupSnapshots(_ snapshots: [WindowSnapshot], action: CaptureAction?, area: CGRect, display: DisplayInfo) {
+        guard let attribution = allInOneCaptureWindows.first else { return }
+        end(.allInOneWindowSnapshots(
+            snapshots, action: action, clipTo: snapshots.count == 1 ? display : nil,
+            area: area, display: display, attribution: attribution, modifiers: []
+        ))
+    }
+
+    private func capturePointedWindowSnapshot(_ target: WindowTarget, modifiers: NSEvent.ModifierFlags) {
+        guard let store = snapshotStore else { return }
+        clearSelectionSnapshots(retaining: [target])
+        selectionSnapshotTask = Task { [weak self] in
+            do {
+                let snapshot = try await store.snapshot(for: target, priority: .selection)
+                try Task.checkCancellation()
+                guard let self, store === snapshotStore else { return }
+                end(.allInOneWindowSnapshots(
+                    [snapshot], action: nil, clipTo: nil, area: nil, display: nil, attribution: target, modifiers: modifiers
+                ))
+            } catch {
+                guard let self, store === snapshotStore, !Task.isCancelled else { return }
+                selectionSnapshotTask = nil
+                onWindowSnapshotError?(target.frame)
+            }
         }
     }
 }
@@ -1482,6 +1736,7 @@ extension OverlayController {
                 entry.view.markSelection(window: pointsAtWindow, areaOnly: allInOneAreaOnly)
             }
         }
+        updateHoverSnapshot(for: drag == nil && allInOneMode == nil && windowPicker == nil ? hovered?.window : nil)
     }
 
     static func displayForSetup(targets: [WindowTarget], in layout: DisplayLayout) -> DisplayInfo? {
@@ -1509,6 +1764,7 @@ extension OverlayController {
 
     private func toggleAllInOneWindow(_ target: WindowTarget, on view: OverlayView) {
         allInOneSelectedWindows = Self.toggledWindow(target, in: allInOneSelectedWindows)
+        acquireShiftSelectionSnapshots(allInOneSelectedWindows)
         showHover()
         view.announceValue()
     }
@@ -1627,8 +1883,10 @@ extension OverlayController: OverlayViewDelegate {
     private func commitRegionDragIfNeeded() {
         guard isAllInOne, drag?.crossedSelectionThreshold == false, !selection.isTooSmall else { return }
         drag?.crossedSelectionThreshold = true
+        cancelStartupSnapshots()
         pressedWindow = nil
         allInOneSelectedWindows = []
+        clearSelectionSnapshots()
         showHover()
     }
 
@@ -1939,7 +2197,9 @@ extension OverlayController: OverlayViewDelegate {
             guard next != allInOneMode else { return }
         }
         allInOneSelectedWindows = []
+        cancelStartupSnapshots()
         allInOneCaptureWindows = []
+        clearSelectionSnapshots()
         for entry in entries.values { entry.view.setSelectedWindows([]) }
         allInOneMode = next
         let mark = next.flatMap(AllInOneBar.Choice.init(purpose:))
@@ -1969,6 +2229,12 @@ extension OverlayController: OverlayViewDelegate {
         onWillMeasure?()
         purpose = .measure
         options.allInOne = nil
+        cancelHoverSnapshot()
+        cancelStartupSnapshots()
+        clearSelectionSnapshots()
+        snapshotStore?.close()
+        snapshotStore = nil
+        loadSnapshotChoices = nil
         allInOneMode = nil
         selection = SelectionModel(bounds: .zero, pixelsPerPoint: 1)
         dragDisplay = nil
@@ -2012,12 +2278,33 @@ extension OverlayController: OverlayViewDelegate {
             didSetUpRecording = true
         }
         let layout = currentLayout
+        let store = records ? nil : snapshotStore
+        let snapshotChoices = records ? nil : loadSnapshotChoices
+        cancelHoverSnapshot()
+        cancelStartupSnapshots()
+        clearSelectionSnapshots()
         let picker = WindowPickerController(
             layout: layout, recording: records ? recordingChoices : nil,
             preferredProcessID: previousApp?.processIdentifier, offersBack: mode != nil,
-            load: { [capturer] in try await capturer.availableWindows(in: layout) },
+            load: { [capturer] in
+                if let snapshotChoices { return try await snapshotChoices(true) }
+                return try await capturer.availableWindows(in: layout)
+            },
             preview: { [capturer] target in try await capturer.windowPreview(target) }
         )
+        if let store {
+            picker.onPreviewReset = { store.retainPins(for: []) }
+            picker.refreshWindowList = {
+                store.discardUnpinned()
+                return try await snapshotChoices?(true) ?? []
+            }
+            picker.previewSnapshot = { target in
+                let snapshot = try await store.snapshot(for: target, priority: .selection)
+                try Task.checkCancellation()
+                try store.pin(snapshot)
+                return snapshot
+            }
+        }
         picker.onCancel = { [weak self] in self?.cancel() }
         if let completion {
             let purpose = purpose, options = options, chosenMode = allInOneMode, areaOnly = allInOneAreaOnly
@@ -2041,12 +2328,19 @@ extension OverlayController: OverlayViewDelegate {
         }
         picker.onCameraCommand = { [weak self] command in self?.onRecordingCameraCommand?(command) }
         picker.cameraFills = { [weak self] in self?.recordingCameraFills() ?? false }
-        picker.onChoose = { [weak self] target, choices, modifiers in
+        picker.onChoose = { [weak self, weak picker] target, choices, modifiers in
             guard let self, isActive else { return }
             if let choices, let display = target.display(in: currentLayout) {
                 end(.record(.window(target), display: display, choices: choices))
             } else if choices == nil {
-                end(.window(target, modifiers: modifiers))
+                if store != nil {
+                    guard let snapshot = picker?.confirmedSnapshot else { return }
+                    end(.allInOneWindowSnapshots(
+                        [snapshot], action: nil, clipTo: nil, area: nil, display: nil, attribution: target, modifiers: modifiers
+                    ))
+                } else {
+                    end(.window(target, modifiers: modifiers))
+                }
             } else {
                 end(.cancelled)
             }
@@ -2087,6 +2381,8 @@ extension OverlayController: OverlayViewDelegate {
             // A window is annotated where it is on the frozen screen.
             let area = target.frame.intersection(targetDisplay.frame)
             if !area.isNull, area.width >= 1, area.height >= 1 { startAnnotating(on: targetDisplay.id, area: area) }
+        case .screenshot where snapshotStore != nil:
+            capturePointedWindowSnapshot(target, modifiers: modifiers)
         case .screenshot, .text, .color, .measure:
             end(.window(target, modifiers: modifiers))
         }
@@ -2168,6 +2464,7 @@ extension OverlayController: OverlayViewDelegate {
         selectedWindows = []
         drag = nil
         allInOneSelectedWindows = []
+        clearSelectionSnapshots()
         showHover()
         if mode == .window, windows.isEmpty {
             windows = WindowCatalog.snapshot(layout: currentLayout, excludingPID: windowsExcluded)

@@ -57,6 +57,28 @@ final class AllInOneSetupView: AreaSetupView<AllInOneActionBar> {
     private let kind: Kind
     private let annotates: Bool
     private var windowFrames: [CGRect]
+    private var windowSnapshotStatus: String?
+
+    func setWindowSnapshotStatus(_ status: String?) {
+        windowSnapshotStatus = status
+        placeBar()
+        setAccessibilityValue(status ?? pixelReading)
+    }
+
+    @discardableResult
+    func updateConfirmedWindowGeometry(_ frames: [CGRect]) -> Bool {
+        guard !windowFrames.isEmpty else { return false }
+        let visibleFrames = frames.compactMap { frame -> CGRect? in
+            let clipped = frame.intersection(display.frame)
+            return clipped.isNull || clipped.isEmpty ? nil : clipped
+        }
+        guard let first = visibleFrames.first else { return false }
+        windowFrames = frames
+        area = visibleFrames.dropFirst().reduce(first) { $0.union($1) }
+        update()
+        return true
+    }
+
     /// The area in global points.
     private(set) var area: CGRect
     /// The shape kept while the area is resized or a size typed; nil for any shape.
@@ -181,7 +203,7 @@ final class AllInOneSetupView: AreaSetupView<AllInOneActionBar> {
     /// its place above the area's corner.
     override func placeBar() {
         super.placeBar()
-        chrome.reading = bar.isHidden ? pixelReading : ""
+        chrome.reading = windowSnapshotStatus ?? (bar.isHidden ? pixelReading : "")
     }
 
     /// Keeps `ratio` (nil: any shape), reshaping the area to it at once around its middle.
