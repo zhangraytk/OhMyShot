@@ -13,6 +13,8 @@ nonisolated public struct WindowTarget: Equatable, Sendable {
     /// The process that owns the window, which window mode asks for the parts of it (`ElementChain`); nil when not
     /// known.
     public let pid: pid_t?
+    // Elevated display-sized surfaces need pixel evidence before they intercept a pointer.
+    var requiresMaskForProvisionalHit = false
 
     public init(id: CGWindowID, frame: CGRect, ownerName: String, title: String?, pid: pid_t? = nil) {
         self.id = id
@@ -20,6 +22,11 @@ nonisolated public struct WindowTarget: Equatable, Sendable {
         self.ownerName = ownerName
         self.title = title
         self.pid = pid
+    }
+
+    public static func == (lhs: WindowTarget, rhs: WindowTarget) -> Bool {
+        lhs.id == rhs.id && lhs.frame == rhs.frame && lhs.ownerName == rhs.ownerName
+            && lhs.title == rhs.title && lhs.pid == rhs.pid
     }
 
     /// The display holding most of this window, independent of the pointer or the selector's host.
@@ -43,8 +50,7 @@ nonisolated struct OnScreenWindowOwner: Equatable, Sendable {
     let ownerPID: pid_t
 }
 
-/// The on-screen windows, front to back, read once when window selection starts. Hit-testing the
-/// pointer against this snapshot is plain arithmetic, so hovering costs nothing per event.
+/// The on-screen windows, front to back, read when window selection starts.
 ///
 /// Standard windows and eligible elevated surfaces from other apps appear here; this app's own elevated panels do not.
 public enum WindowCatalog {
@@ -110,13 +116,19 @@ public enum WindowCatalog {
                 )
             else { return nil }
             let cgFrame = CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0)
-            return WindowTarget(
+            let frame = layout.flipped(cgFrame)
+            var target = WindowTarget(
                 id: id,
-                frame: layout.flipped(cgFrame),
+                frame: frame,
                 ownerName: info[kCGWindowOwnerName as String] as? String ?? "",
                 title: info[kCGWindowName as String] as? String,
                 pid: pid
             )
+            let layer = info[kCGWindowLayer as String] as? Int ?? 0
+            target.requiresMaskForProvisionalHit = layer > 0 && layout.displays.contains {
+                frame.insetBy(dx: -1, dy: -1).contains($0.frame)
+            }
+            return target
         }
     }
 
@@ -360,7 +372,14 @@ public enum WindowCatalog {
     public static func cycledTarget(
         from current: WindowTarget?, at point: CGPoint?, in windows: [WindowTarget], backward: Bool = false
     ) -> WindowTarget? {
-        let under = point.map { targets(at: $0, in: windows) } ?? []
+        cycledTarget(from: current, at: point, in: windows, backward: backward) { $0.frame.contains($1) }
+    }
+
+    static func cycledTarget(
+        from current: WindowTarget?, at point: CGPoint?, in windows: [WindowTarget], backward: Bool,
+        hits: (WindowTarget, CGPoint) -> Bool
+    ) -> WindowTarget? {
+        let under = point.map { point in windows.filter { hits($0, point) } } ?? []
         let pool = under.count > 1 ? under : windows
         guard !pool.isEmpty else { return nil }
         if let current, let index = pool.firstIndex(of: current) {
