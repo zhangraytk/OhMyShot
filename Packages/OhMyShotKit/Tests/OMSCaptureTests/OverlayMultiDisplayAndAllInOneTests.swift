@@ -251,7 +251,8 @@ struct OverlayMultiDisplayAndAllInOneTests {
         let point = CGPoint(x: display.frame.minX + toolbar.midX, y: display.frame.minY + toolbar.midY)
         try #require(view.wantsSystemCursor(at: point))
         let front = WindowTarget(id: 81, frame: display.frame, ownerName: "Front", title: nil)
-        let back = WindowTarget(id: 82, frame: display.frame, ownerName: "Back", title: nil)
+        let back = WindowTarget(id: 82, frame: display.frame.insetBy(dx: 1, dy: 1), ownerName: "Back", title: nil)
+        try #require(back.frame.contains(point))
         controller.injectHoverWindows([front, back])
 
         controller.overlayView(view, didMovePointerTo: point)
