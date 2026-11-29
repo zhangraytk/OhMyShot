@@ -86,6 +86,8 @@ struct OverlayMultiDisplayAndAllInOneTests {
         for _ in 0..<100 where finishStartup == nil { try await Task.sleep(for: .milliseconds(2)) }
         let resume = try #require(finishStartup)
         let view = try #require(controller.overlayView(for: Self.displayA.id))
+        controller.overlayView(view, didMovePointerTo: point)
+        #expect(view.highlightedWindow?.window == target)
         controller.overlayView(view, didPressAt: point)
         controller.overlayView(view, didReleaseWith: [])
         let setup = try #require(controller.allInOneSetup)
