@@ -72,7 +72,7 @@ In Auto, All-In-One highlights the window under the pointer. Click to frame that
 | A or Area | Locks selection to an area and clears Text, Scrolling, or Record. |
 | Auto | Restores automatic selection of windows and areas. |
 | W or Window | Opens the window chooser for screenshots or recording. With Text or Scrolling active, switches to choosing a window on screen. |
-| Space | Before a drag, toggles between Auto and Area Only. During a drag, moves the area. |
+| Space | In area selection, toggles between Auto and Area Only. In on-screen window selection, returns to the previous area mode. During a drag, moves the area. |
 | Tab, Shift-Tab | In Auto, cycle the windows under the pointer when at least two overlap there. Otherwise cycle the windows on the active display. |
 | Return | Frames the highlighted window or the windows selected with Shift-click. |
 | F | Captures the whole screen. |
