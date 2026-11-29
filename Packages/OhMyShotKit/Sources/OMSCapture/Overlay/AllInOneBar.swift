@@ -194,7 +194,9 @@ final class AllInOneBar: NSView {
 
     /// Window opens the picker for independent captures and points directly for visible-region tools.
     func usesWindowPreview(_ usesPreview: Bool, allInOne: Bool) {
-        let help = if allInOne {
+        let help = if purpose == .text || purpose == .scroll {
+            String(localized: "Select a window on screen (W)", bundle: .module)
+        } else if allInOne {
             String(localized: "Open the window chooser (W)", bundle: .module)
         } else if usesPreview {
             String(localized: "All Windows (W) · Space selects on screen", bundle: .module)
@@ -302,26 +304,7 @@ final class AllInOneBar: NSView {
     }
 
     private func makeButton(_ choice: Choice) -> NSButton {
-        let (symbol, title, help): (String, String, String) = switch choice {
-        case .auto:
-            ("cursorarrow", String(localized: "Auto", bundle: .module), String(localized: "Select windows or areas automatically (Space)", bundle: .module))
-        case .area:
-            ("rectangle.dashed", String(localized: "Area", bundle: .module), String(localized: "Drag to capture an area", bundle: .module))
-        case .window:
-            ("macwindow", String(localized: "Window", bundle: .module), String(localized: "All Windows (W) · Space selects on screen", bundle: .module))
-        case .fullscreen:
-            ("display", String(localized: "Screen", bundle: .module), String(localized: "Capture this whole screen", bundle: .module))
-        case .text:
-            ("text.viewfinder", String(localized: "Text", bundle: .module), String(localized: "Drag over text to copy it (O)", bundle: .module))
-        case .scroll:
-            ("arrow.up.and.down.text.horizontal", String(localized: "Scrolling", bundle: .module), String(localized: "Drag over the part that scrolls to capture all of it (S)", bundle: .module))
-        case .record:
-            ("record.circle", String(localized: "Record", bundle: .module), String(localized: "Drag over an area to record it (R)", bundle: .module))
-        case .measure:
-            ("ruler", String(localized: "Measure", bundle: .module), String(localized: "Point at something to measure it (M)", bundle: .module))
-        case .cancel:
-            ("xmark", String(localized: "Cancel", bundle: .module), String(localized: "Cancel (Esc)", bundle: .module))
-        }
+        let (symbol, title, help) = buttonLabels(for: choice)
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
         let button = BarButton(title: title, image: image ?? NSImage(), target: self, action: #selector(clicked(_:)))
@@ -358,6 +341,29 @@ final class AllInOneBar: NSView {
         }
         buttons[choice] = button
         return button
+    }
+
+    private func buttonLabels(for choice: Choice) -> (symbol: String, title: String, help: String) {
+        switch choice {
+        case .auto:
+            ("cursorarrow", String(localized: "Auto", bundle: .module), String(localized: "Select windows or areas automatically (Space)", bundle: .module))
+        case .area:
+            ("rectangle.dashed", String(localized: "Area", bundle: .module), String(localized: "Drag to capture an area", bundle: .module))
+        case .window:
+            ("macwindow", String(localized: "Window", bundle: .module), String(localized: "All Windows (W) · Space selects on screen", bundle: .module))
+        case .fullscreen:
+            ("display", String(localized: "Screen", bundle: .module), String(localized: "Capture this whole screen", bundle: .module))
+        case .text:
+            ("text.viewfinder", String(localized: "Text", bundle: .module), String(localized: "Drag over text to copy it (O)", bundle: .module))
+        case .scroll:
+            ("arrow.up.and.down.text.horizontal", String(localized: "Scrolling", bundle: .module), String(localized: "Drag over the part that scrolls to capture all of it (S)", bundle: .module))
+        case .record:
+            ("record.circle", String(localized: "Record", bundle: .module), String(localized: "Drag over an area to record it (R)", bundle: .module))
+        case .measure:
+            ("ruler", String(localized: "Measure", bundle: .module), String(localized: "Point at something to measure it (M)", bundle: .module))
+        case .cancel:
+            ("xmark", String(localized: "Cancel", bundle: .module), String(localized: "Cancel (Esc)", bundle: .module))
+        }
     }
 
     @objc private func clicked(_ sender: NSButton) {
