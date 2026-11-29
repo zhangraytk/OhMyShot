@@ -263,6 +263,8 @@ struct OverlayMultiDisplayAndAllInOneTests {
         let frame = CGRect(x: 100_150, y: 220, width: 250, height: 180)
         let target = WindowTarget(id: 71, frame: frame, ownerName: "App", title: nil)
         controller.injectHoverWindows([target])
+        controller.overlayView(view, didMovePointerTo: point)
+        #expect(view.highlightedWindow?.window == target)
         controller.overlayView(view, didPressAt: point)
         controller.overlayView(view, didReleaseWith: [])
         let setup = try #require(controller.allInOneSetup)
@@ -280,7 +282,9 @@ struct OverlayMultiDisplayAndAllInOneTests {
         }
         #expect(snapshots.count == 1 && snapshots.first?.frame.image === original.image)
         #expect(captureCount == 1)
-        #expect(clip == Self.displayA && area == frame && attribution == target)
+        #expect(clip == Self.displayA)
+        #expect(area == frame)
+        #expect(attribution == target)
     }
 
     /// `U-02`: Choosing multiple windows while All-In-One is in Record mode enters recording setup for their

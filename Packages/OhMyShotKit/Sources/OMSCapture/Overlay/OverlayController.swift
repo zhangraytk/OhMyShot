@@ -1599,7 +1599,7 @@ extension OverlayController {
                     snapshots.append(snapshot)
                 }
                 guard let self, let setup, self.setup === setup, store === snapshotStore else { return }
-                guard setup.updateConfirmedWindowGeometry(snapshots.map(\.frame.frame)) else {
+                guard setup.updateConfirmedWindowGeometry(snapshots.map(\.pictureFrame)) else {
                     throw CaptureError.windowNotFound(ordered[0].id)
                 }
                 selectionSnapshotTask = nil
