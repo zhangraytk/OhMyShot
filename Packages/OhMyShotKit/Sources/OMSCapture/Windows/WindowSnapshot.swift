@@ -25,6 +25,55 @@ nonisolated public struct WindowSnapshot: Sendable {
         self.capturedAt = capturedAt
         self.isFrozenDisplayCrop = isFrozenDisplayCrop
     }
+
+    // A full-screen window is selected at its display bounds. Its live geometry can change as
+    // the system's top bar appears during a capture, while the selection scene still uses the catalog frame.
+    func selectionFrame(in layout: DisplayLayout) -> CGRect {
+        let initial = target.frame
+        let live = frame.frame
+        guard abs(initial.width - live.width) <= 1, abs(initial.height - live.height) <= 64,
+              abs(initial.minX - live.minX) <= 1, abs(initial.maxY - live.maxY) <= 64 else { return live }
+        return target.fillsDisplay(in: layout) ? initial : live
+    }
+
+    public func selectionPictureFrame(in layout: DisplayLayout) -> CGRect {
+        // ScreenCaptureKit can include the full-screen titlebar in a display-sized bitmap even though
+        // the catalog and filter rect both describe only the content window below it.
+        if let display = layout.displays.first(where: matchesDisplayBitmap) {
+            return display.frame
+        }
+        let window = selectionFrame(in: layout)
+        return pictureFrame.offsetBy(dx: window.minX - frame.frame.minX, dy: window.maxY - frame.frame.maxY)
+    }
+
+    public static func outputPictureFrame(_ snapshots: [Self], in layout: DisplayLayout) -> CGRect {
+        snapshots.reduce(.null) { $0.union($1.selectionPictureFrame(in: layout)) }
+    }
+
+    public static func outputScale(_ snapshots: [Self]) -> CGFloat {
+        snapshots.map(\.pixelsPerPoint).max() ?? 1
+    }
+
+    static func outputPixelSize(_ snapshots: [Self], in layout: DisplayLayout) -> CGSize? {
+        guard let first = snapshots.first else { return nil }
+        if snapshots.count == 1 {
+            return CGSize(width: first.frame.image.width, height: first.frame.image.height)
+        }
+        let frame = outputPictureFrame(snapshots, in: layout)
+        let scale = outputScale(snapshots)
+        return CGSize(width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
+    }
+
+    private func matchesDisplayBitmap(_ display: DisplayInfo) -> Bool {
+        let bounds = display.frame
+        let window = frame.frame
+        let topInset = bounds.maxY - window.maxY
+        return !isFrozenDisplayCrop && topInset > 1 && window.height >= bounds.height * 0.75
+            && abs(window.minX - bounds.minX) <= 1 && abs(window.maxX - bounds.maxX) <= 1
+            && abs(window.minY - bounds.minY) <= 1
+            && abs(CGFloat(frame.image.width) - bounds.width * pixelsPerPoint) <= 1
+            && abs(CGFloat(frame.image.height) - bounds.height * pixelsPerPoint) <= 1
+    }
 }
 
 @MainActor

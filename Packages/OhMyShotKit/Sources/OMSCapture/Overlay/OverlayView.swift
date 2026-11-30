@@ -172,6 +172,10 @@ final class OverlayView: NSView {
     private let backdrop = CALayer()
     private let transientContent = CALayer()
     private let room = CAShapeLayer()
+    private let windowPreviewLayer = CALayer()
+    private var windowPreviews: [WindowSnapshot] = []
+    private var windowPreviewOcclusion: [CGWindowID: [CGRect]] = [:]
+    private var windowPreviewBlurred: [CGWindowID: CGImage] = [:]
     private let outline = CAShapeLayer()
     private let border = CAShapeLayer()
     /// The edges of the selection that snapped to text, drawn over `border` in the accent.
@@ -193,6 +197,7 @@ final class OverlayView: NSView {
     private let loupeImage = CALayer()
     private let loupeGrid = CAShapeLayer()
     private let loupeCenter = CAShapeLayer()
+    private var showsEdgeReticle = false
     /// An opposite-color outline keeps the adaptive center cell visible over neighboring pixels.
     private let loupeCenterOutline = CAShapeLayer()
     private static let reticleWhite = ScreenColor(srgbRed: 1, green: 1, blue: 1)!
@@ -401,6 +406,77 @@ final class OverlayView: NSView {
         }
     }
 
+    /// Places native window pixels over the immutable desktop and clips them at the display edges.
+    func showWindowPreviews(
+        _ snapshots: [WindowSnapshot], occlusion: [CGWindowID: [CGRect]] = [:], blurred: [CGWindowID: CGImage] = [:]
+    ) {
+        let visible = snapshots.filter { !$0.selectionPictureFrame(in: displayLayout).intersection(display.frame).isEmpty }
+        let blurChanged = blurred.count != windowPreviewBlurred.count
+            || blurred.contains { windowPreviewBlurred[$0.key] !== $0.value }
+        guard blurChanged || occlusion != windowPreviewOcclusion || visible.count != windowPreviews.count || !zip(visible, windowPreviews).allSatisfy({ current, previous in
+            current.frame.image === previous.frame.image && current.frame.frame == previous.frame.frame
+                && current.target.frame == previous.target.frame && current.pictureFrame == previous.pictureFrame
+                && current.pixelsPerPoint == previous.pixelsPerPoint
+        }) else { return }
+        windowPreviews = visible
+        windowPreviewOcclusion = occlusion
+        windowPreviewBlurred = blurred
+        withoutAnimation {
+            windowPreviewLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
+            for snapshot in visible {
+                let image = CALayer()
+                image.contents = snapshot.frame.image
+                image.contentsScale = snapshot.pixelsPerPoint
+                image.contentsGravity = .resize
+                image.frame = local(snapshot.selectionPictureFrame(in: displayLayout))
+                let container = CALayer()
+                container.frame = image.frame
+                image.frame = container.bounds
+                if let overlaps = occlusion[snapshot.target.id] {
+                    let overlapPath = CGMutablePath()
+                    overlapPath.addRects(overlaps.map {
+                        local($0).offsetBy(dx: -container.frame.minX, dy: -container.frame.minY)
+                    })
+                    let uncovered = CAShapeLayer()
+                    uncovered.frame = container.bounds
+                    uncovered.path = CGPath(rect: container.bounds, transform: nil).subtracting(overlapPath)
+                    uncovered.fillColor = CGColor(gray: 1, alpha: 1)
+                    image.mask = uncovered
+                    if let softened = blurred[snapshot.target.id] {
+                        let overlap = CAShapeLayer()
+                        overlap.frame = container.bounds
+                        overlap.path = overlapPath
+                        overlap.fillColor = CGColor(gray: 1, alpha: 1)
+                        let softLayer = CALayer()
+                        softLayer.frame = container.bounds
+                        softLayer.contents = softened
+                        softLayer.contentsGravity = .resize
+                        softLayer.opacity = 0.45
+                        softLayer.mask = overlap
+                        container.addSublayer(softLayer)
+                    }
+                }
+                container.addSublayer(image)
+                windowPreviewLayer.addSublayer(container)
+            }
+        }
+    }
+
+    var debugWindowPreviewFrames: [CGRect] { windowPreviewLayer.sublayers?.map(\.frame) ?? [] }
+    var debugWindowPreviewOcclusion: [CGWindowID: [CGRect]] { windowPreviewOcclusion }
+    var debugBlurredWindowPreviewIDs: Set<CGWindowID> { Set(windowPreviewBlurred.keys) }
+    var debugWindowPreviewCount: Int { windowPreviewLayer.sublayers?.count ?? 0 }
+    func debugWindowPreviewUses(_ image: CGImage) -> Bool {
+        windowPreviews.contains { $0.frame.image === image }
+    }
+    var debugWindowPreviewIsAboveDimming: Bool {
+        guard let layers = layer?.sublayers,
+              let dimmingIndex = layers.firstIndex(where: { $0 === room }),
+              let previewIndex = layers.firstIndex(where: { $0 === windowPreviewLayer }),
+              let outlineIndex = layers.firstIndex(where: { $0 === outline }) else { return false }
+        return dimmingIndex < previewIndex && previewIndex < outlineIndex
+    }
+
     var debugTransientPatchCount: Int { transientContent.sublayers?.count ?? 0 }
     var debugTransientPatchFrames: [CGRect] { transientContent.sublayers?.map(\.frame) ?? [] }
     var debugTransientContentIsBelowDimmingAndSelection: Bool {
@@ -488,6 +564,10 @@ final class OverlayView: NSView {
         }
         withoutAnimation {
             backdrop.contents = nil
+            windowPreviews = []
+            windowPreviewOcclusion = [:]
+            windowPreviewBlurred = [:]
+            windowPreviewLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
             loupeImage.contents = nil
             hintPill.layer.isHidden = true
             lockedOutline.path = nil
@@ -584,6 +664,8 @@ final class OverlayView: NSView {
         (loupeCenter.strokeColor, loupeCenterOutline.strokeColor, !loupeCenterOutline.isHidden)
     }
 
+    var debugLoupeReticlePath: CGPath? { loupeCenter.path }
+
     var debugLoupeImageGeometry: (frame: CGRect, contentsRect: CGRect, gridVisible: Bool) {
         (loupeImage.frame, loupeImage.contentsRect, !loupeGrid.isHidden)
     }
@@ -637,6 +719,18 @@ final class OverlayView: NSView {
                 layer.isHidden = true
             }
             for badge in lockedBadges { badge.layer.isHidden = true }
+        }
+    }
+
+    /// A secondary display shows only the portion of the confirmed window within its panel.
+    func showConfirmedWindowOutlines(_ frames: [CGRect]) {
+        let visible = frames.map { $0.intersection(display.frame) }.filter { !$0.isNull && !$0.isEmpty }
+        let path = Self.roundedWindowPath(visible.map(local))
+        withoutAnimation {
+            outline.path = path
+            outline.isHidden = false
+            border.path = path
+            border.isHidden = false
         }
     }
 
@@ -724,6 +818,7 @@ final class OverlayView: NSView {
         let layers: [CALayer] = [loupeShadow, loupe, loupeRim, loupePill.layer]
         withoutAnimation {
             guard let point, isAnnotating, let frame = capturedFrame, backdrop.contents != nil else {
+                setEdgeReticle(visible: false)
                 for layer in layers {
                     layer.isHidden = true
                     layer.zPosition = 0
@@ -741,6 +836,7 @@ final class OverlayView: NSView {
             let pixel = pixelCoordinate(at: point)
             loupeImage.contentsRect = Self.contentsRect(around: pixel, in: frame.image)
             let color = frame.color(atPixel: pixel.x, pixel.y)
+            setEdgeReticle(visible: true)
             updateLoupeCenter(for: color)
             loupePill.swatch = color?.cgColor
             let value = color.map { $0.string(in: colorFormat) }
@@ -1485,7 +1581,9 @@ final class OverlayView: NSView {
         // Over what a frame set up for its next step draws on this view (its views lie over this view's own layers),
         // and over the lens raised there.
         keyList.layer.zPosition = 2
-        for sublayer in [backdrop, transientContent, room, outline, border, snapEdges, lockedOutline, lockedBorder, crosshairOutline, crosshair, loupeShadow, loupe, loupeRim, hintPill.layer, sizePill.layer, loupePill.layer, keyList.layer] {
+        windowPreviewLayer.frame = bounds
+        windowPreviewLayer.masksToBounds = true
+        for sublayer in [backdrop, transientContent, room, windowPreviewLayer, outline, border, snapEdges, lockedOutline, lockedBorder, crosshairOutline, crosshair, loupeShadow, loupe, loupeRim, hintPill.layer, sizePill.layer, loupePill.layer, keyList.layer] {
             root.addSublayer(sublayer)
         }
         withoutAnimation {
@@ -1506,14 +1604,10 @@ final class OverlayView: NSView {
         loupeGrid.frame = lensBounds
         loupeGrid.path = Self.gridPath(size: diameter, cells: Theme.Loupe.pixelsAcross)
         loupeGrid.isHidden = usesCenteredPicker
-        let cell = diameter / CGFloat(Theme.Loupe.pixelsAcross)
         loupeCenter.frame = lensBounds
-        loupeCenter.path = CGPath(
-            roundedRect: CGRect(x: (diameter - cell) / 2, y: (diameter - cell) / 2, width: cell, height: cell),
-            cornerWidth: 1.5, cornerHeight: 1.5, transform: nil
-        )
         loupeCenterOutline.frame = lensBounds
-        loupeCenterOutline.path = loupeCenter.path
+        showsEdgeReticle = false
+        layoutLoupeReticle()
         loupeShadow.bounds = lensBounds
         loupeShadow.path = CGPath(ellipseIn: lensBounds, transform: nil)
         loupeShadow.shadowPath = loupeShadow.path
@@ -1523,6 +1617,34 @@ final class OverlayView: NSView {
 
     /// Colors that depend on appearance or accessibility settings. Read when a session starts and when
     /// the appearance changes, never per event.
+    private func setEdgeReticle(visible: Bool) {
+        guard showsEdgeReticle != visible else { return }
+        showsEdgeReticle = visible
+        layoutLoupeReticle()
+    }
+
+    private func layoutLoupeReticle() {
+        let center = loupeDiameter / 2
+        let cell = loupeDiameter / CGFloat(Theme.Loupe.pixelsAcross)
+        let gap = cell / 2
+        let path: CGPath
+        if showsEdgeReticle {
+            // Leave the sampled pixel clear while the four arms mark its center.
+            let end = 2.25 * cell
+            let reticle = CGMutablePath()
+            reticle.addLines(between: [CGPoint(x: center - end, y: center), CGPoint(x: center - gap, y: center)])
+            reticle.addLines(between: [CGPoint(x: center + gap, y: center), CGPoint(x: center + end, y: center)])
+            reticle.addLines(between: [CGPoint(x: center, y: center - end), CGPoint(x: center, y: center - gap)])
+            reticle.addLines(between: [CGPoint(x: center, y: center + gap), CGPoint(x: center, y: center + end)])
+            path = reticle
+        } else {
+            let cellFrame = CGRect(x: center - gap, y: center - gap, width: cell, height: cell)
+            path = CGPath(roundedRect: cellFrame, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
+        }
+        loupeCenter.path = path
+        loupeCenterOutline.path = path
+    }
+
     private func applyAppearance() {
         let dimming = increasedContrast ? Theme.Overlay.dimmingIncreasedContrast : Theme.Overlay.dimming
         room.fillColor = CGColor(gray: 0, alpha: dimming)
@@ -1857,7 +1979,7 @@ final class OverlayView: NSView {
     /// Choose against the sampled screen pixel, independent of the app's Light/Dark appearance.
     /// The opposite outline keeps the target legible when its neighboring pixels differ sharply.
     private func updateLoupeCenter(for color: ScreenColor?) {
-        let picking = usesCenteredPicker || purpose == .color
+        let picking = showsEdgeReticle || usesCenteredPicker || purpose == .color
         let lightStroke = color.map {
             $0.wcagContrast(with: Self.reticleWhite) >= $0.wcagContrast(with: Self.reticleBlack)
         } ?? true

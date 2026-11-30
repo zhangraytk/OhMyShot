@@ -257,9 +257,10 @@ final class CaptureCoordinator {
                         noteLastArea(area)
                         if let display { remember(area, on: display) }
                     }
+                    let layout = displays.layout
                     Task {
                         await deliverWindowSnapshots(
-                            snapshots, attribution: attribution, modifiers: modifiers, copiesToClipboard: copiesToClipboard,
+                            snapshots, layout: layout, attribution: attribution, modifiers: modifiers, copiesToClipboard: copiesToClipboard,
                             followUp: CaptureFollowUp(action: action)
                         )
                     }
@@ -316,17 +317,17 @@ final class CaptureCoordinator {
     }
 
     private func deliverWindowSnapshots(
-        _ snapshots: [WindowSnapshot], attribution: WindowTarget, modifiers: NSEvent.ModifierFlags,
+        _ snapshots: [WindowSnapshot], layout: DisplayLayout, attribution: WindowTarget, modifiers: NSEvent.ModifierFlags,
         copiesToClipboard: Bool, followUp: CaptureFollowUp
     ) async {
         guard let front = snapshots.last else { return followUp.finish(nil) }
 
         var frame = front.frame
-        let pictureFrame = snapshots.reduce(CGRect.null) { $0.union($1.pictureFrame) }
-        let scale = snapshots.map(\.pixelsPerPoint).max() ?? 1
+        let pictureFrame = WindowSnapshot.outputPictureFrame(snapshots, in: layout)
+        let scale = WindowSnapshot.outputScale(snapshots)
         if snapshots.count > 1 {
             let sharpest = snapshots.reversed().max { $0.pixelsPerPoint < $1.pixelsPerPoint } ?? front
-            let parts = snapshots.map { ($0.frame.image, $0.frame.frame, $0.pictureFrame) }
+            let parts = snapshots.map { ($0.frame.image, $0.frame.frame, $0.selectionPictureFrame(in: layout)) }
             guard let composite = ScreenCapturer.compositeWindowPictures(parts, scale: scale, displayID: sharpest.frame.displayID) else {
                 Log.capture.error("Window snapshot composition failed for \(attribution.ownerName, privacy: .private)")
                 reportCaptureFailure()

@@ -58,6 +58,7 @@ final class AllInOneSetupView: AreaSetupView<AllInOneActionBar> {
     private let annotates: Bool
     private var windowFrames: [CGRect]
     private var windowSnapshotStatus: String?
+    private var windowOutputPixelSize: CGSize?
 
     func setWindowSnapshotStatus(_ status: String?) {
         windowSnapshotStatus = status
@@ -66,7 +67,7 @@ final class AllInOneSetupView: AreaSetupView<AllInOneActionBar> {
     }
 
     @discardableResult
-    func updateConfirmedWindowGeometry(_ frames: [CGRect]) -> Bool {
+    func updateConfirmedWindowGeometry(_ frames: [CGRect], outputPixelSize: CGSize? = nil) -> Bool {
         guard !windowFrames.isEmpty else { return false }
         let visibleFrames = frames.compactMap { frame -> CGRect? in
             let clipped = frame.intersection(display.frame)
@@ -74,6 +75,7 @@ final class AllInOneSetupView: AreaSetupView<AllInOneActionBar> {
         }
         guard let first = visibleFrames.first else { return false }
         windowFrames = frames
+        windowOutputPixelSize = outputPixelSize
         area = visibleFrames.dropFirst().reduce(first) { $0.union($1) }
         update()
         return true
@@ -148,6 +150,7 @@ final class AllInOneSetupView: AreaSetupView<AllInOneActionBar> {
         self.area = area
         if !windowFrames.isEmpty {
             windowFrames = []
+            windowOutputPixelSize = nil
             onAreaAdjusted?(area)
         }
         update()
@@ -164,7 +167,7 @@ final class AllInOneSetupView: AreaSetupView<AllInOneActionBar> {
 
     /// The area's size in pixels, as it will be captured.
     private var pixelReading: String {
-        AreaFrame.pixelReading(area.size, pixelsPerPoint: display.pixelsPerPoint)
+        AreaFrame.pixelReading(pixelSize, pixelsPerPoint: 1)
     }
 
     /// What the bar shows of the size and the shape, for tests.
@@ -178,6 +181,7 @@ final class AllInOneSetupView: AreaSetupView<AllInOneActionBar> {
 
     /// The area's size in pixels.
     private var pixelSize: CGSize {
+        if let windowOutputPixelSize { return windowOutputPixelSize }
         let scale = display.pixelsPerPoint
         return CGSize(width: (area.width * scale).rounded(), height: (area.height * scale).rounded())
     }

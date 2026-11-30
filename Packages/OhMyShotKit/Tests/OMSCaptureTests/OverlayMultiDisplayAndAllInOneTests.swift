@@ -546,6 +546,7 @@ struct OverlayMultiDisplayAndAllInOneTests {
         var outcome: OverlayController.Outcome?
         controller.begin(options: .init(allInOne: .init())) { outcome = $0 }
         let original = try Self.solidFrame(on: Self.displayA, red: 1, green: 0, blue: 0)
+        #expect(OverlayController.blurOccludedPreview(original.image, pixelsPerPoint: 2) != nil)
         let replacement = try Self.solidFrame(on: Self.displayA, red: 0, green: 0, blue: 1)
         var captureCount = 0
         controller.injectWindowSnapshots { sessionID, target in
@@ -561,10 +562,27 @@ struct OverlayMultiDisplayAndAllInOneTests {
         let point = CGPoint(x: 100_720, y: 300)
         let frame = CGRect(x: 100_700, y: 220, width: 250, height: 180)
         let target = WindowTarget(id: 71, frame: frame, ownerName: "App", title: nil)
-        controller.injectHoverWindows([target])
+        let front = WindowTarget(id: 72, frame: frame.offsetBy(dx: 125, dy: 0), ownerName: "Front", title: nil)
+        controller.injectHoverWindows([front, target])
+        controller.overlayView(view, didMovePointerTo: point)
+        #expect(view.highlightedWindow?.window == target)
+        for _ in 0..<120 where !view.debugBlurredWindowPreviewIDs.contains(target.id) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(view.debugBlurredWindowPreviewIDs == [target.id])
+        #expect(view.debugWindowPreviewOcclusion[target.id] == [front.frame.intersection(frame.insetBy(dx: -24, dy: -24))])
         controller.overlayView(view, didPressAt: point)
         controller.overlayView(view, didReleaseWith: [])
         let setup = try #require(controller.allInOneSetup)
+        for _ in 0..<100 where !view.debugWindowPreviewUses(original.image) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(view.debugWindowPreviewUses(original.image))
+        #expect(view.debugWindowPreviewIsAboveDimming)
+        #expect(view.debugWindowPreviewOcclusion.isEmpty)
+        #expect(view.debugBlurredWindowPreviewIDs.isEmpty)
+        #expect(setup.area == frame.intersection(Self.displayA.frame))
+        #expect(setup.barSummary.contains("1600") && setup.barSummary.contains("1200"))
         _ = setup.debugAct("return")
         for _ in 0..<100 where outcome == nil { try await Task.sleep(for: .milliseconds(2)) }
 
@@ -578,6 +596,117 @@ struct OverlayMultiDisplayAndAllInOneTests {
         #expect(area == frame.intersection(Self.displayA.frame))
         #expect(snapshots.first?.frame.frame == frame)
         #expect(attribution == target)
+    }
+
+    @Test func occludedWindowPreviewUsesARealBlur() throws {
+        let context = try #require(CGContext(
+            data: nil, width: 40, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 20, y: 0, width: 20, height: 20))
+        let source = try #require(context.makeImage())
+
+        let blurred = try #require(OverlayController.blurOccludedPreview(source, pixelsPerPoint: 1))
+        let frame = CapturedFrame(image: blurred, hdrImage: nil, displayID: Self.displayA.id, frame: .zero)
+        let edgePixel = try #require(frame.color(atPixel: 19, 10))
+        #expect(edgePixel.red > 0.1 && edgePixel.red < 0.9)
+    }
+
+    @Test func textModeReadsTheWindowPreviewThatWasShowingWhenOWasChosen() async throws {
+        let controller = try makeController()
+        defer { controller.cancel() }
+        var outcomes: [OverlayController.Outcome] = []
+        controller.begin(options: .init(allInOne: .init())) { outcomes.append($0) }
+        let preview = try Self.solidFrame(on: Self.displayA, red: 0, green: 1, blue: 0)
+        let target = WindowTarget(id: 81, frame: Self.displayA.frame, ownerName: "App", title: "Window")
+        controller.injectWindowSnapshots { sessionID, target in
+            WindowSnapshot(
+                sessionID: sessionID, target: target,
+                frame: CapturedFrame(image: preview.image, hdrImage: nil, displayID: Self.displayA.id, frame: target.frame),
+                pictureFrame: target.frame, pixelsPerPoint: 2, capturedAt: Date()
+            )
+        }
+        controller.injectHoverWindows([target])
+        let view = try #require(controller.overlayView(for: Self.displayA.id))
+        controller.overlayView(view, didMovePointerTo: CGPoint(x: 100_400, y: 300))
+        for _ in 0..<120 where !view.debugWindowPreviewUses(preview.image) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(view.debugWindowPreviewUses(preview.image))
+
+        controller.debugChooseAllInOneMode("text")
+        let selection = CGRect(x: 100_100, y: 100, width: 300, height: 200)
+        controller.simulateSelection(selection)
+
+        guard case .allInOne(.text, selection, _, let frozen) = outcomes.first,
+              let frozen,
+              let pixel = frozen.color(atPixel: frozen.image.width / 2, frozen.image.height / 2) else {
+            Issue.record("Expected the selected window preview to be handed to text recognition")
+            return
+        }
+        #expect(pixel.green > 0.9)
+        #expect(pixel.red < 0.1)
+    }
+
+    @Test(arguments: [false, true], [CGFloat(47), 80])
+    func displaySizedFullscreenSnapshotStaysAtTheDisplayOrigin(freezesScreen: Bool, topInset: CGFloat) async throws {
+        let controller = try makeController()
+        defer { controller.cancel() }
+        controller.freezesScreen = freezesScreen
+        controller.begin(options: .init(allInOne: .init())) { _ in }
+        let display = topInset == 47 ? Self.displayA : Self.displayB
+        let view = try #require(controller.overlayView(for: display.id))
+        let pixels = try Self.solidFrame(on: display, red: 1, green: 0, blue: 0)
+        var frame = display.frame
+        frame.size.height -= topInset
+        let target = WindowTarget(id: 74, frame: frame, ownerName: "App", title: nil)
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        let oldPictureFrame = display.frame.offsetBy(dx: 0, dy: -topInset / 2)
+        controller.injectWindowSnapshots { sessionID, target in
+            let captured = CapturedFrame(image: pixels.image, hdrImage: nil, displayID: display.id, frame: target.frame)
+            return WindowSnapshot(
+                sessionID: sessionID, target: target, frame: captured, pictureFrame: oldPictureFrame,
+                pixelsPerPoint: display.pixelsPerPoint, capturedAt: Date()
+            )
+        }
+        controller.injectHoverWindows([target])
+        for _ in 0..<100 where !controller.hasFrames { try await Task.sleep(for: .milliseconds(2)) }
+        controller.overlayView(view, didMovePointerTo: point)
+        #expect(view.highlightedWindow?.area == frame)
+        for _ in 0..<120 where !view.debugWindowPreviewUses(pixels.image) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(view.debugWindowPreviewUses(pixels.image))
+        #expect(view.debugWindowPreviewFrames == [CGRect(origin: .zero, size: display.frame.size)])
+        #expect(view.highlightedWindow?.area == frame)
+    }
+
+    @Test func fullscreenPreviewKeepsTheCatalogTopEdgeWithoutChangingTheSnapshot() throws {
+        let display = Self.displayA
+        let pixels = try Self.solidFrame(on: display, red: 1, green: 0, blue: 0)
+        let screen = display.frame
+        let moved = screen.offsetBy(dx: 0, dy: -28)
+        let target = WindowTarget(id: 73, frame: screen, ownerName: "App", title: nil)
+        let live = CapturedFrame(image: pixels.image, hdrImage: nil, displayID: display.id, frame: moved)
+        let snapshot = WindowSnapshot(
+            sessionID: UUID(), target: target, frame: live, pictureFrame: moved, pixelsPerPoint: 2, capturedAt: Date()
+        )
+        let layout = DisplayLayout(displays: [display])
+        #expect(snapshot.selectionFrame(in: layout) == screen)
+        #expect(snapshot.selectionPictureFrame(in: layout) == screen)
+        #expect(snapshot.pictureFrame == moved)
+        #expect(snapshot.frame.frame == moved)
+
+        let otherFrame = CGRect(x: screen.maxX, y: screen.minY, width: 100, height: 100)
+        let otherTarget = WindowTarget(id: 75, frame: otherFrame, ownerName: "Other", title: nil)
+        let other = WindowSnapshot(sessionID: snapshot.sessionID, target: otherTarget, frame: live,
+                                   pictureFrame: otherFrame, pixelsPerPoint: 1, capturedAt: Date())
+        let compositionBounds = WindowSnapshot.outputPictureFrame([other, snapshot], in: layout)
+        #expect(compositionBounds == screen.union(otherFrame))
+        #expect(WindowSnapshot.outputPixelSize([other, snapshot], in: layout) == CGSize(width: 1800, height: 1200))
     }
 
     /// `U-02`: Choosing multiple windows while All-In-One is in Record mode enters recording setup for their

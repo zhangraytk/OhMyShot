@@ -35,6 +35,14 @@ nonisolated public struct WindowTarget: Equatable, Sendable {
             && lhs.title == rhs.title && lhs.pid == rhs.pid
     }
 
+    func fillsDisplay(in layout: DisplayLayout) -> Bool {
+        layout.displays.contains { display in
+            let bounds = display.frame
+            return abs(frame.minX - bounds.minX) <= 1 && abs(frame.maxX - bounds.maxX) <= 1
+                && abs(frame.minY - bounds.minY) <= 1 && abs(frame.maxY - bounds.maxY) <= 1
+        }
+    }
+
     /// The display holding most of this window, independent of the pointer or the selector's host.
     public func display(in layout: DisplayLayout) -> DisplayInfo? {
         layout.displays.filter { frame.intersects($0.frame) }.max {
