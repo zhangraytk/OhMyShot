@@ -482,6 +482,24 @@ struct OverlayMultiDisplayAndAllInOneTests {
         #expect(controller.allInOneSetup?.area == frame)
     }
 
+    @Test func allInOneRecordingSkipsPopupMenusAndStillHighlightsOrdinaryWindows() throws {
+        let controller = try makeController()
+        defer { controller.cancel() }
+        controller.freezesScreen = false
+        controller.begin(options: .init(allInOne: .init())) { _ in }
+        let view = try #require(controller.overlayView(for: Self.displayA.id))
+        let frame = CGRect(x: 100_150, y: 220, width: 250, height: 180)
+        var popup = WindowTarget(id: 80, frame: frame, ownerName: "App", title: "Menu")
+        popup.isPopupMenu = true
+        let regular = WindowTarget(id: 81, frame: frame, ownerName: "App", title: "Window")
+        controller.injectHoverWindows([popup, regular])
+        controller.overlayView(view, didChooseMode: .record)
+
+        controller.overlayView(view, didMovePointerTo: CGPoint(x: frame.midX, y: frame.midY))
+
+        #expect(view.highlightedWindow?.window == regular)
+    }
+
     @Test(arguments: [false, true])
     func automaticWindowSetupPassesAnExplicitTargetAndEditsConvertItToRegion(adjustsArea: Bool) throws {
         let controller = try makeController()

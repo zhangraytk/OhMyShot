@@ -60,12 +60,7 @@ nonisolated public enum PopupWindowPixels {
     }
 
     private static func contentPixelBounds(in image: CGImage) -> CGRect? {
-        switch image.alphaInfo {
-        case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly:
-            break
-        default:
-            return nil
-        }
+        guard hasAlphaChannel(image.alphaInfo) else { return nil }
 
         let width = image.width
         let height = image.height
@@ -78,8 +73,24 @@ nonisolated public enum PopupWindowPixels {
 
         context.setBlendMode(.copy)
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        let bytes = data.assumingMemoryBound(to: UInt8.self)
-        let stride = context.bytesPerRow
+        let scan = supportedPixelBounds(
+            data: data.assumingMemoryBound(to: UInt8.self), width: width, height: height,
+            rowBytes: context.bytesPerRow
+        )
+        return isStableContent(scan, width: width, height: height) ? scan.bounds : nil
+    }
+
+    private static func hasAlphaChannel(_ alphaInfo: CGImageAlphaInfo) -> Bool {
+        switch alphaInfo {
+        case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func supportedPixelBounds(data: UnsafeMutablePointer<UInt8>, width: Int, height: Int,
+                                             rowBytes: Int) -> (bounds: CGRect, blocks: Int) {
         let threshold: UInt8 = 120
 
         var left = width
@@ -89,8 +100,8 @@ nonisolated public enum PopupWindowPixels {
         var supported = 0
         // A 2×2 block of qualifying alpha supports a bound. Single pixels and thin streaks cannot extend it.
         for y in 1..<height {
-            let row = bytes + y * stride
-            let previous = row - stride
+            let row = data + y * rowBytes
+            let previous = row - rowBytes
             var leftPair = row[3] >= threshold && previous[3] >= threshold
             for x in 1..<width {
                 let offset = x * 4 + 3
@@ -106,14 +117,19 @@ nonisolated public enum PopupWindowPixels {
             }
         }
 
-        let contentWidth = right - left
-        let contentHeight = bottom - top
+        return (CGRect(x: left, y: top, width: right - left, height: bottom - top), supported)
+    }
+
+    private static func isStableContent(
+        _ scan: (bounds: CGRect, blocks: Int), width: Int, height: Int
+    ) -> Bool {
+        let contentWidth = Int(scan.bounds.width)
+        let contentHeight = Int(scan.bounds.height)
         guard contentWidth >= 3, contentHeight >= 3,
-              contentWidth < width || contentHeight < height else { return nil }
+              contentWidth < width || contentHeight < height else { return false }
         // Sparse, widely separated blocks do not give a reliable menu rectangle.
         let possibleBlocks = (contentWidth - 1) * (contentHeight - 1)
-        guard supported >= possibleBlocks - supported else { return nil }
-        return CGRect(x: left, y: top, width: contentWidth, height: contentHeight)
+        return scan.blocks >= possibleBlocks - scan.blocks
     }
 }
 
