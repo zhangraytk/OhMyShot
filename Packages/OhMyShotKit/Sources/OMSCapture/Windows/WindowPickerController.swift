@@ -374,7 +374,8 @@ final class WindowPickerController: NSWindowController, NSWindowDelegate, NSSear
                 if refreshing, let refreshWindowList { fetched = try await refreshWindowList() }
                 else { fetched = try await load() }
                 guard !hasClosed, !Task.isCancelled, generation == self.generation else { return }
-                model.replace(fetched, preferredProcessID: preferredProcessID)
+                let selectable = recordingBar == nil ? fetched : fetched.filter { !$0.target.isPopupMenu }
+                model.replace(selectable, preferredProcessID: preferredProcessID)
             } catch {
                 guard !hasClosed, !Task.isCancelled, generation == self.generation else { return }
                 model.replace([], preferredProcessID: nil)

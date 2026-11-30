@@ -323,6 +323,7 @@ public final class OverlayController {
     /// False in unit tests so panels never order onto screen or alter the real cursor/activation.
     var presentsPanels = true
     private var purpose: Purpose = .screenshot
+    private var selectsRecordingWindow: Bool { purpose == .record || allInOneMode == .record }
     /// This app's windows are no window to scroll: a scrolling capture's stream never sees them, and Auto-scroll
     /// would scroll what is behind them.
     private var windowsExcluded: pid_t? { purpose == .scroll ? getpid() : nil }
@@ -436,45 +437,7 @@ public final class OverlayController {
         let pointer = NSEvent.mouseLocation
         let layout = currentLayout
         let pointerDisplay = layout.display(at: pointer) ?? layout.primary
-        if presentsPanels, purpose == .screenshot, !self.options.recapturesLive {
-            let current = WindowCatalog.captureScene(layout: layout, excludingPID: windowsExcluded)
-            windowCaptureScene = current.retainingTransientTargets(handoff.map(\.target))
-        }
-        let snapshotOptions = purpose == .screenshot && !self.options.recapturesLive
-            ? self.options.allInOne?.windowSnapshots ?? self.options.windowSelectionSnapshots : nil
-        if let snapshotOptions {
-            let sessionID = UUID()
-            let source = capturer.windowSnapshotSource(
-                sessionID: sessionID, layout: layout, shadow: snapshotOptions.shadow,
-                showsCursor: !isAllInOne && snapshotOptions.showsCursor
-            )
-            if isAllInOne, snapshotOptions.showsCursor {
-                cursorSnapshotStore = WindowSnapshotStore(sessionID: sessionID, scheduler: snapshotScheduler) { target in
-                    PopupWindowPixels.processingNativeSnapshot(try await source.capture(target, showsCursor: true))
-                }
-            }
-            snapshotStore = WindowSnapshotStore(sessionID: sessionID, scheduler: snapshotScheduler) { [weak self] target in
-                try await Self.captureSelectionSnapshot(
-                    target, sessionID: sessionID, native: { try await source.capture($0) },
-                    pregrab: { self?.pregrabbedWindow(for: target) },
-                    fallback: { self?.frozenWindowSnapshot(for: target) }
-                )
-            }
-            loadSnapshotChoices = { [weak self] refreshing in
-                let visible = self?.windowCaptureScene?.targets.filter { target in
-                    target.isFocusSensitive && (!refreshing || self?.pregrabbedWindow(for: target) != nil
-                        || self?.frozenWindowSnapshot(for: target) != nil)
-                }.map { self?.resolvedWindowTarget($0) ?? $0 } ?? []
-                do {
-                    let choices = try await source.availableWindows(refreshing: refreshing)
-                    return WindowCatalog.mergingVisible(visible, with: choices)
-                } catch {
-                    try Task.checkCancellation()
-                    guard !visible.isEmpty else { throw error }
-                    return WindowCatalog.mergingVisible(visible, with: [])
-                }
-            }
-        }
+        prepareWindowCapture(layout: layout, purpose: purpose, handoff: handoff)
         let session = self.session
         if let pointerDisplay {
             startTransientWindowPregrab(near: pointer, on: pointerDisplay, session: session, capturesFallbackDisplays: mode == .windowPicker || !holdsStill)
@@ -587,6 +550,48 @@ public final class OverlayController {
             self?.watchdog(session: session)
         }
         beginning.end()
+    }
+
+    private func prepareWindowCapture(layout: DisplayLayout, purpose: Purpose, handoff: [WindowSnapshot]) {
+        if presentsPanels, purpose == .screenshot, !options.recapturesLive {
+            let current = WindowCatalog.captureScene(layout: layout, excludingPID: windowsExcluded)
+            windowCaptureScene = current.retainingTransientTargets(handoff.map(\.target))
+        }
+        let snapshotOptions = purpose == .screenshot && !options.recapturesLive
+            ? options.allInOne?.windowSnapshots ?? options.windowSelectionSnapshots : nil
+        if let snapshotOptions {
+            let sessionID = UUID()
+            let source = capturer.windowSnapshotSource(
+                sessionID: sessionID, layout: layout, shadow: snapshotOptions.shadow,
+                showsCursor: !isAllInOne && snapshotOptions.showsCursor
+            )
+            if isAllInOne, snapshotOptions.showsCursor {
+                cursorSnapshotStore = WindowSnapshotStore(sessionID: sessionID, scheduler: snapshotScheduler) { target in
+                    PopupWindowPixels.processingNativeSnapshot(try await source.capture(target, showsCursor: true))
+                }
+            }
+            snapshotStore = WindowSnapshotStore(sessionID: sessionID, scheduler: snapshotScheduler) { [weak self] target in
+                try await Self.captureSelectionSnapshot(
+                    target, sessionID: sessionID, native: { try await source.capture($0) },
+                    pregrab: { self?.pregrabbedWindow(for: target) },
+                    fallback: { self?.frozenWindowSnapshot(for: target) }
+                )
+            }
+            loadSnapshotChoices = { [weak self] refreshing in
+                let visible = self?.windowCaptureScene?.targets.filter { target in
+                    target.isFocusSensitive && (!refreshing || self?.pregrabbedWindow(for: target) != nil
+                        || self?.frozenWindowSnapshot(for: target) != nil)
+                }.map { self?.resolvedWindowTarget($0) ?? $0 } ?? []
+                do {
+                    let choices = try await source.availableWindows(refreshing: refreshing)
+                    return WindowCatalog.mergingVisible(visible, with: choices)
+                } catch {
+                    try Task.checkCancellation()
+                    guard !visible.isEmpty else { throw error }
+                    return WindowCatalog.mergingVisible(visible, with: [])
+                }
+            }
+        }
     }
 
     private func startSession(
@@ -1010,7 +1015,7 @@ public final class OverlayController {
 
     private func windowSelectionTargets(in layout: DisplayLayout) -> [WindowTarget] {
         let targets = windowCaptureScene?.targets ?? WindowCatalog.snapshot(layout: layout, excludingPID: windowsExcluded)
-        return targets.map { resolvedWindowTarget($0) }
+        return targets.filter { !selectsRecordingWindow || !$0.isPopupMenu }.map { resolvedWindowTarget($0) }
     }
 
     private func resolvedWindowTarget(_ target: WindowTarget) -> WindowTarget {
@@ -2112,9 +2117,15 @@ extension OverlayController {
     /// Highlights the window under `point`, while All-In-One highlights windows, on the display under it.
     private func updateHover(at point: CGPoint) {
         hovered = highlightsWindows(at: point)
-            ? currentLayout.display(at: point).flatMap { Self.hoveredWindow(at: point, in: hoverWindows, on: $0) }
+            ? currentLayout.display(at: point).flatMap {
+                Self.hoveredWindow(at: point, in: selectableWindows(from: hoverWindows), on: $0)
+            }
             : nil
         showHover()
+    }
+
+    private func selectableWindows(from targets: [WindowTarget]) -> [WindowTarget] {
+        selectsRecordingWindow ? targets.filter { !$0.isPopupMenu } : targets
     }
 
     /// Draws the window highlighted (during a press, the one pressed on while the press is a click) on its display alone.
@@ -2783,6 +2794,7 @@ extension OverlayController: OverlayViewDelegate {
     }
 
     func overlayView(_ view: OverlayView, didSelectWindow target: WindowTarget, modifiers: NSEvent.ModifierFlags) {
+        guard !selectsRecordingWindow || !target.isPopupMenu else { return }
         let targetDisplay = target.display(in: currentLayout) ?? view.display
         if isAllInOne, let mode = allInOneMode {
             switch mode {

@@ -20,6 +20,11 @@ struct WindowPickerTests {
     private var browser: WindowCatalog.Choice {
         WindowCatalog.Choice(target: WindowTarget(id: 100, frame: main.frame, ownerName: "Safari", title: "Documentation"), processID: 998, isOnScreen: true)
     }
+    private var popup: WindowCatalog.Choice {
+        var target = WindowTarget(id: 101, frame: main.frame, ownerName: "Safari", title: "Context menu")
+        target.isPopupMenu = true
+        return WindowCatalog.Choice(target: target, processID: 998, isOnScreen: true)
+    }
 
     private func descendants(of view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants(of: $0) } }
     private func frame(width: Int = 960) throws -> CGImage {
@@ -200,6 +205,20 @@ struct WindowPickerTests {
         #expect(!bar.canRecord && picker.model.selected == nil)
         bar.onRecord?()
         #expect(targets.count == 1)
+    }
+
+    @Test func recordingPickerLeavesPopupMenusForAreaCapture() async throws {
+        let browser = browser, popup = popup, image = try frame()
+        let picker = WindowPickerController(
+            layout: layout, recording: RecordingChoices(), load: { [popup, browser] }, preview: { _ in image }
+        )
+        defer { picker.close() }
+
+        await picker.reload().value
+
+        #expect(picker.model.applications.count == 1)
+        #expect(picker.model.application?.windows.map(\.target.id) == [browser.target.id])
+        #expect(picker.model.selected?.target.isPopupMenu == false)
     }
 
     @Test(arguments: [false, true], [false, true])
