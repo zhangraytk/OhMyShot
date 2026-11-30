@@ -304,6 +304,7 @@ public final class OverlayController {
     private var allInOneSelectedWindows: [WindowTarget] = []
     /// The selected windows carried through All-In-One's frozen setup bar, until its final action is chosen.
     private var allInOneCaptureWindows: [WindowTarget] = []
+    private var allInOneTextPreview: WindowSnapshot?
     /// Attribution for recording an area framed by a window click.
     private var framed: (window: WindowTarget, area: CGRect)?
     private var windowPicker: WindowPickerController?
@@ -639,6 +640,7 @@ public final class OverlayController {
         pressedWindow = nil
         allInOneSelectedWindows = []
         allInOneCaptureWindows = []
+        allInOneTextPreview = nil
         framed = nil
         previousApp = NSWorkspace.shared.frontmostApplication.flatMap { $0 == .current ? nil : $0 }
         return handoff
@@ -1726,7 +1728,16 @@ public final class OverlayController {
             }
             return
         }
-        let frozen = holdsStill ? frozenArea(area, on: [display]) : nil
+        let frozen: CapturedFrame?
+        if case .text = choice, let snapshot = allInOneTextPreview {
+            frozen = snapshot.frame.cropped(
+                to: area, mappedFrom: snapshot.selectionPictureFrame(in: currentLayout),
+                pixelsPerPoint: snapshot.pixelsPerPoint
+            )
+        } else {
+            frozen = holdsStill ? frozenArea(area, on: [display]) : nil
+        }
+        allInOneTextPreview = nil
         Log.capture.notice("All-In-One \(String(describing: choice), privacy: .public) on \(NSStringFromRect(area), privacy: .public)")
         if allInOneCaptureWindows.isEmpty {
             end(.allInOne(choice, area, display: display, frozen: frozen))
@@ -1779,6 +1790,7 @@ public final class OverlayController {
         allInOneMode = nil
         allInOneSelectedWindows = []
         allInOneCaptureWindows = []
+        allInOneTextPreview = nil
         chosenAhead = nil
         pendingAnnotation = nil
         annotatedDisplay = nil
@@ -1969,11 +1981,12 @@ extension OverlayController {
     }
 
     nonisolated static func blurOccludedPreview(_ image: CGImage, pixelsPerPoint: CGFloat) -> CGImage? {
-        let scale = min(1, 640 / CGFloat(max(image.width, image.height)))
-        let reduced = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let blurred = reduced.clampedToExtent()
-            .applyingGaussianBlur(sigma: max(1, 9 * pixelsPerPoint * scale))
-        return CIContext(options: [.cacheIntermediates: false]).createCGImage(blurred, from: reduced.extent.integral)
+        let source = CIImage(cgImage: image)
+        let blurred = source.clampedToExtent()
+            .applyingGaussianBlur(sigma: max(1, 9 * pixelsPerPoint))
+            .cropped(to: source.extent)
+        return CIContext(options: [.cacheIntermediates: false])
+            .createCGImage(blurred, from: source.extent.integral)
     }
 
     private func clearSelectionSnapshots(retaining targets: [WindowTarget] = []) {
@@ -2703,6 +2716,9 @@ extension OverlayController: OverlayViewDelegate {
         areaOnly: Bool, purpose next: AllInOneChoice?, from view: OverlayView, returnsToArea: Bool = false
     ) {
         guard isAllInOne, drag == nil else { return }
+        let textPreview = next == .text
+            ? hovered.flatMap { snapshotStore?.cached($0.window) ?? pregrabbedWindow(for: $0.window) }
+            : nil
         let leavesWindowMode = returnsToArea && view.mode == .window
         guard leavesWindowMode || areaOnly != allInOneAreaOnly || next != allInOneMode else { return }
         allInOneAreaOnly = areaOnly
@@ -2712,6 +2728,7 @@ extension OverlayController: OverlayViewDelegate {
         clearSelectionSnapshots()
         for entry in entries.values { entry.view.setSelectedWindows([]) }
         allInOneMode = next
+        allInOneTextPreview = textPreview
         if leavesWindowMode { overlayView(view, didSwitchTo: .area) }
         let mark = next.flatMap(AllInOneBar.Choice.init(purpose:))
         for entry in entries.values { entry.view.markPurpose(mark) }

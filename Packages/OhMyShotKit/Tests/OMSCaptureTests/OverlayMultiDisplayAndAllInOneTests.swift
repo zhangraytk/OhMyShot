@@ -546,6 +546,7 @@ struct OverlayMultiDisplayAndAllInOneTests {
         var outcome: OverlayController.Outcome?
         controller.begin(options: .init(allInOne: .init())) { outcome = $0 }
         let original = try Self.solidFrame(on: Self.displayA, red: 1, green: 0, blue: 0)
+        #expect(OverlayController.blurOccludedPreview(original.image, pixelsPerPoint: 2) != nil)
         let replacement = try Self.solidFrame(on: Self.displayA, red: 0, green: 0, blue: 1)
         var captureCount = 0
         controller.injectWindowSnapshots { sessionID, target in
@@ -595,6 +596,59 @@ struct OverlayMultiDisplayAndAllInOneTests {
         #expect(area == frame.intersection(Self.displayA.frame))
         #expect(snapshots.first?.frame.frame == frame)
         #expect(attribution == target)
+    }
+
+    @Test func occludedWindowPreviewUsesARealBlur() throws {
+        let context = try #require(CGContext(
+            data: nil, width: 40, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 20, y: 0, width: 20, height: 20))
+        let source = try #require(context.makeImage())
+
+        let blurred = try #require(OverlayController.blurOccludedPreview(source, pixelsPerPoint: 1))
+        let frame = CapturedFrame(image: blurred, hdrImage: nil, displayID: Self.displayA.id, frame: .zero)
+        let edgePixel = try #require(frame.color(atPixel: 19, 10))
+        #expect(edgePixel.red > 0.1 && edgePixel.red < 0.9)
+    }
+
+    @Test func textModeReadsTheWindowPreviewThatWasShowingWhenOWasChosen() async throws {
+        let controller = try makeController()
+        defer { controller.cancel() }
+        var outcomes: [OverlayController.Outcome] = []
+        controller.begin(options: .init(allInOne: .init())) { outcomes.append($0) }
+        let preview = try Self.solidFrame(on: Self.displayA, red: 0, green: 1, blue: 0)
+        let target = WindowTarget(id: 81, frame: Self.displayA.frame, ownerName: "App", title: "Window")
+        controller.injectWindowSnapshots { sessionID, target in
+            WindowSnapshot(
+                sessionID: sessionID, target: target,
+                frame: CapturedFrame(image: preview.image, hdrImage: nil, displayID: Self.displayA.id, frame: target.frame),
+                pictureFrame: target.frame, pixelsPerPoint: 2, capturedAt: Date()
+            )
+        }
+        controller.injectHoverWindows([target])
+        let view = try #require(controller.overlayView(for: Self.displayA.id))
+        controller.overlayView(view, didMovePointerTo: CGPoint(x: 100_400, y: 300))
+        for _ in 0..<120 where !view.debugWindowPreviewUses(preview.image) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(view.debugWindowPreviewUses(preview.image))
+
+        controller.debugChooseAllInOneMode("text")
+        let selection = CGRect(x: 100_100, y: 100, width: 300, height: 200)
+        controller.simulateSelection(selection)
+
+        guard case .allInOne(.text, selection, _, let frozen) = outcomes.first,
+              let frozen,
+              let pixel = frozen.color(atPixel: frozen.image.width / 2, frozen.image.height / 2) else {
+            Issue.record("Expected the selected window preview to be handed to text recognition")
+            return
+        }
+        #expect(pixel.green > 0.9)
+        #expect(pixel.red < 0.1)
     }
 
     @Test(arguments: [false, true], [CGFloat(47), 80])
