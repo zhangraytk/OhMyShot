@@ -482,26 +482,7 @@ public final class OverlayController {
         if let pointerDisplay {
             startTransientWindowPregrab(near: pointer, on: pointerDisplay, session: session, capturesFallbackDisplays: mode == .windowPicker || !holdsStill)
         }
-        if presentsPanels, mode != .windowPicker {
-            let sessionID = UUID()
-            let source = capturer.windowSnapshotSource(sessionID: sessionID, layout: layout, shadow: false, showsCursor: false)
-            // A hit-only capture must not write export pixels or occupy the export scheduler.
-            let store = WindowSnapshotStore(
-                sessionID: sessionID, scheduler: pointerSnapshotScheduler, budgetBytes: 128 * 1024 * 1024,
-                capture: source.capture
-            )
-            let cleanExportStore = snapshotOptions?.shadow == false && snapshotOptions?.showsCursor == false ? snapshotStore : nil
-            pointerHitTester = WindowPointerHitTester(store: store, cachedSnapshot: { [weak self] target in
-                let pregrabHasCleanAlpha = snapshotOptions?.showsCursor != true
-                    && (self?.transientWindowSnapshots[target.id]?.target.hasPaddedPopupBounds == true
-                        || snapshotOptions?.shadow != true)
-                let pregrab = pregrabHasCleanAlpha ? self?.pregrabbedWindow(for: target) : nil
-                guard let snapshot = pregrab ?? cleanExportStore?.peek(target), !snapshot.isFrozenDisplayCrop else { return nil }
-                return snapshot
-            }) { [weak self] in
-                self?.refreshPointerHit()
-            }
-        }
+        configurePointerHitTester(for: mode, in: layout, snapshotOptions: snapshotOptions)
         if mode == .windowPicker, let pointerDisplay, purpose == .screenshot || purpose == .record {
             hasInput = true
             windowLease = ActiveResources.shared.acquire(.window)
@@ -610,6 +591,30 @@ public final class OverlayController {
             self?.watchdog(session: session)
         }
         beginning.end()
+    }
+
+    private func configurePointerHitTester(
+        for mode: Mode, in layout: DisplayLayout, snapshotOptions: WindowSnapshotOptions?
+    ) {
+        guard presentsPanels, mode != .windowPicker else { return }
+        let sessionID = UUID()
+        let source = capturer.windowSnapshotSource(sessionID: sessionID, layout: layout, shadow: false, showsCursor: false)
+        // A hit-only capture must not write export pixels or occupy the export scheduler.
+        let store = WindowSnapshotStore(
+            sessionID: sessionID, scheduler: pointerSnapshotScheduler, budgetBytes: 128 * 1024 * 1024,
+            capture: source.capture
+        )
+        let cleanExportStore = snapshotOptions?.shadow == false && snapshotOptions?.showsCursor == false ? snapshotStore : nil
+        pointerHitTester = WindowPointerHitTester(store: store, cachedSnapshot: { [weak self] target in
+            let pregrabHasCleanAlpha = snapshotOptions?.showsCursor != true
+                && (self?.transientWindowSnapshots[target.id]?.target.hasPaddedPopupBounds == true
+                    || snapshotOptions?.shadow != true)
+            let pregrab = pregrabHasCleanAlpha ? self?.pregrabbedWindow(for: target) : nil
+            guard let snapshot = pregrab ?? cleanExportStore?.peek(target), !snapshot.isFrozenDisplayCrop else { return nil }
+            return snapshot
+        }) { [weak self] in
+            self?.refreshPointerHit()
+        }
     }
 
     private func startSession(
@@ -2910,7 +2915,8 @@ extension OverlayController: OverlayViewDelegate {
         let point = pointer ?? NSEvent.mouseLocation
         let candidates = hoverWindows.filter { AreaFrame.fitted($0.frame, in: view.display.frame) != nil }
         guard let target = WindowCatalog.cycledTarget(
-            from: hovered?.window, at: point, in: candidates, backward: backward
+            from: hovered?.window, at: point, in: candidates, backward: backward,
+            hits: { [weak self] target, point in self?.pointerHitsWindow(target, at: point) ?? target.frame.contains(point) }
         ),
               let area = AreaFrame.fitted(target.frame, in: view.display.frame) else { return false }
         pointer = point

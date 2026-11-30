@@ -5,10 +5,12 @@ nonisolated struct WindowAlphaMask: Sendable {
     private let width: Int
     private let height: Int
     private let pixels: [UInt8]
+    private let frame: CGRect
 
     init?(image: CGImage, frame: CGRect, scale: CGFloat) {
         width = image.width
         height = image.height
+        self.frame = frame
         // A shadow, letterbox, or stale resize cannot be mapped over the bare window bounds.
         guard scale.isFinite, scale > 0, frame.width > 0, frame.height > 0,
               abs(CGFloat(width) - frame.width * scale) <= 1,
@@ -36,7 +38,7 @@ nonisolated struct WindowAlphaMask: Sendable {
 
     var byteCount: Int { pixels.count }
 
-    func contains(_ point: CGPoint, in frame: CGRect) -> Bool {
+    func contains(_ point: CGPoint) -> Bool {
         guard frame.contains(point) else { return false }
         let x = min(width - 1, Int((point.x - frame.minX) / frame.width * CGFloat(width)))
         // AppKit coordinates start at the bottom, bitmap rows at the top.
@@ -80,11 +82,11 @@ final class WindowPointerHitTester {
     func hits(_ target: WindowTarget, at point: CGPoint) -> Bool {
         guard target.frame.contains(point) else { return false }
         let key = Key(target)
-        if let mask = masks[key] { return mask.contains(point, in: target.frame) }
+        if let mask = masks[key] { return mask.contains(point) }
         if pending == nil, remainingBytes > 0, !unavailable.contains(key) {
             pending = Task { [weak self, store] in
                 let snapshot: WindowSnapshot?
-                if let cached = self?.cachedSnapshot(target), cached.frame.frame == target.frame {
+                if let cached = self?.cachedSnapshot(target) {
                     snapshot = cached
                 } else if target.hasPaddedPopupBounds {
                     snapshot = nil
@@ -92,7 +94,7 @@ final class WindowPointerHitTester {
                     snapshot = try? await store.snapshot(for: target, priority: .prefetch)
                 }
                 let mask: WindowAlphaMask?
-                if let snapshot, snapshot.frame.frame == target.frame, !Task.isCancelled {
+                if let snapshot, !snapshot.isFrozenDisplayCrop, !Task.isCancelled {
                     mask = await Task.detached(priority: .userInitiated) {
                         WindowAlphaMask(image: snapshot.frame.image, frame: snapshot.frame.frame, scale: snapshot.pixelsPerPoint)
                     }.value

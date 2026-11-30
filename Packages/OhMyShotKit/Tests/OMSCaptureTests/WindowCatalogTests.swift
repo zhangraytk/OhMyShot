@@ -20,6 +20,20 @@ struct WindowCatalogTests {
         ]
     }
 
+    @Test func windowCyclingUsesAlphaAwareHitResultsWhenWindowsOverlap() {
+        let frame = CGRect(x: 20, y: 30, width: 100, height: 80)
+        let transparent = WindowTarget(id: 1, frame: frame, ownerName: "Overlay", title: nil)
+        let firstVisible = WindowTarget(id: 2, frame: frame, ownerName: "Window A", title: nil)
+        let secondVisible = WindowTarget(id: 3, frame: frame, ownerName: "Window B", title: nil)
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+
+        let target = WindowCatalog.cycledTarget(
+            from: transparent, at: point, in: [transparent, firstVisible, secondVisible], backward: false
+        ) { target, _ in target != transparent }
+
+        #expect(target == firstVisible)
+    }
+
     @Test func acceptsVisibleHelperDialogsAndApplicationPanels() {
         #expect(WindowCatalog.isSelectableWindow(
             layer: 0, isOnScreen: true, isRegularApplication: false, ownerName: "Open and Save Panel Service"

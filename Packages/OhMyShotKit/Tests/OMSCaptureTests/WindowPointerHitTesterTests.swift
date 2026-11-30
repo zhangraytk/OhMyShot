@@ -23,12 +23,21 @@ struct WindowPointerHitTesterTests {
         let frame = CGRect(x: -1440, y: 900, width: 8, height: 6)
         let source = image(width: 16, height: 12) { $0 == 3 && $1 == 2 ? 12 : 0 }
         let mask = try #require(WindowAlphaMask(image: source, frame: frame, scale: 2))
-        #expect(mask.contains(CGPoint(x: -1438.25, y: 904.75), in: frame))
-        #expect(!mask.contains(CGPoint(x: -1437.75, y: 904.75), in: frame))
-        #expect(!mask.contains(CGPoint(x: -1438.25, y: 901.25), in: frame))
-        #expect(!mask.contains(CGPoint(x: -1440.25, y: 904.75), in: frame))
+        #expect(mask.contains(CGPoint(x: -1438.25, y: 904.75)))
+        #expect(!mask.contains(CGPoint(x: -1437.75, y: 904.75)))
+        #expect(!mask.contains(CGPoint(x: -1438.25, y: 901.25)))
+        #expect(!mask.contains(CGPoint(x: -1440.25, y: 904.75)))
         let padded = image(width: 24, height: 20) { _, _ in 255 }
         #expect(WindowAlphaMask(image: padded, frame: frame, scale: 2) == nil)
+    }
+
+    @Test func alphaMaskUsesTheCapturedFrameWhenWindowGeometryMoves() throws {
+        let capturedFrame = CGRect(x: -1439, y: 898, width: 8, height: 6)
+        let source = image(width: 16, height: 12) { $0 == 3 && $1 == 2 ? 255 : 0 }
+        let mask = try #require(WindowAlphaMask(image: source, frame: capturedFrame, scale: 2))
+
+        #expect(mask.contains(CGPoint(x: -1437.25, y: 902.75)))
+        #expect(!mask.contains(CGPoint(x: -1438.25, y: 904.75)))
     }
 
     @Test func overlayPassesThroughClearPixelsAndKeepsItsSmallVisibleContent() async {
@@ -114,7 +123,9 @@ struct WindowPointerHitTesterTests {
             sessionID: UUID(), layout: layout, shadow: false, showsCursor: false
         )
         let snapshot = try await source.capture(overlay)
-        let mask = try #require(WindowAlphaMask(image: snapshot.frame.image, frame: overlay.frame, scale: snapshot.pixelsPerPoint))
+        let mask = try #require(WindowAlphaMask(
+            image: snapshot.frame.image, frame: snapshot.frame.frame, scale: snapshot.pixelsPerPoint
+        ))
 
         var visible: CGPoint?
         var transparent: (CGPoint, WindowTarget)?
@@ -122,7 +133,7 @@ struct WindowPointerHitTesterTests {
         for y in stride(from: frame.minY + 0.5, to: frame.maxY, by: 2) {
             for x in stride(from: frame.minX + 0.5, to: frame.maxX, by: 2) {
                 let point = CGPoint(x: x, y: y)
-                if mask.contains(point, in: overlay.frame) {
+                if mask.contains(point) {
                     visible = visible ?? point
                 } else if transparent == nil, let window = WindowCatalog.target(at: point, in: underneath) {
                     transparent = (point, window)
