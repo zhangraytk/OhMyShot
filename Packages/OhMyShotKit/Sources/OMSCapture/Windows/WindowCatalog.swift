@@ -13,7 +13,7 @@ nonisolated public struct WindowTarget: Equatable, Sendable {
     /// The process that owns the window, which window mode asks for the parts of it (`ElementChain`); nil when not
     /// known.
     public let pid: pid_t?
-    // Elevated display-sized surfaces are unsuitable for rectangular desktop crops.
+    // Elevated display-sized surfaces need pixel evidence before they intercept a pointer.
     var isElevatedDisplayCovering = false
     var isPopupMenu = false
     var hasPaddedPopupBounds = false
@@ -56,8 +56,7 @@ nonisolated struct OnScreenWindowOwner: Equatable, Sendable {
     let ownerPID: pid_t
 }
 
-/// The on-screen windows, front to back, read once when window selection starts. Hit-testing the
-/// pointer against this snapshot is plain arithmetic, so hovering costs nothing per event.
+/// The on-screen windows, front to back, read when window selection starts.
 ///
 /// Standard windows and eligible elevated surfaces from other apps appear here; this app's own elevated panels do not.
 public enum WindowCatalog {
@@ -502,7 +501,14 @@ public enum WindowCatalog {
     public static func cycledTarget(
         from current: WindowTarget?, at point: CGPoint?, in windows: [WindowTarget], backward: Bool = false
     ) -> WindowTarget? {
-        let under = point.map { targets(at: $0, in: windows) } ?? []
+        cycledTarget(from: current, at: point, in: windows, backward: backward) { $0.frame.contains($1) }
+    }
+
+    static func cycledTarget(
+        from current: WindowTarget?, at point: CGPoint?, in windows: [WindowTarget], backward: Bool,
+        hits: (WindowTarget, CGPoint) -> Bool
+    ) -> WindowTarget? {
+        let under = point.map { point in windows.filter { hits($0, point) } } ?? []
         let pool = under.count > 1 ? under : windows
         guard !pool.isEmpty else { return nil }
         if let current, let index = pool.firstIndex(of: current) {

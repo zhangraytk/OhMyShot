@@ -29,6 +29,8 @@ When native selection capture fails, OhMyShot can use a crop from the frozen des
 
 The chooser and overlay take key focus through nonactivating panels. Neither brings the target app forward, moves it, nor exits its full-screen Space. Window recording resolves the target when recording starts. The target's own display supplies display metadata, and its owning app supplies the recording's name. Scrolling and in-place annotation continue to work on visible screen regions. Apps that stop rendering in the background still require testing with that app.
 
+On-screen window selection uses a session snapshot of each window's alpha, sampled as needed. A clear pixel lets the pointer reach the next window in stacking order. Partially opaque pixels count as hits. The hit snapshot excludes the shadow and cursor and may be sampled at a different moment from the frozen display. While the snapshot is pending or unavailable, elevated windows that cover a display wait for pixel evidence. Padded menus need verified content bounds. Other windows use their bounds. The window chooser and keyboard cycling can still reach eligible windows. Dragging an area continues to capture the composited screen.
+
 `WindowPickerTests` and `OverlayKeyTests` cover grouping and defaults, remembered window choices, hidden-window search, one-preview-at-a-time behavior, late async results, unavailable targets, nonactivating panel configuration, compact controls, keyboard entry, and light/dark layout. `OMS_WINDOW_PICKER_SNAPSHOTS` exports fixture-only review images when running these tests.
 
 Manual checks on macOS:
@@ -38,3 +40,5 @@ Manual checks on macOS:
 3. Record that window with audio, return to the game's Space, and stop with the recording shortcut. Check the movie and app name.
 4. Switch apps quickly, change windows within one app, search and clear search, and go Back. Verify the displayed preview always matches the capture target.
 5. Close a chosen window or disconnect its display. Verify an unavailable preview cannot start recording, and a display-topology change cancels selection safely.
+
+To run the opt-in Codex overlay regression, show the floating mascot over another app window and run `OMS_TEST_CODEX_OVERLAY=1 swift test --package-path Packages/OhMyShotKit --filter liveCodexOverlayOnDesktop` from a process with Screen Recording permission.

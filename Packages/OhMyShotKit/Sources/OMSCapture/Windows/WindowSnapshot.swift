@@ -133,6 +133,10 @@ final class WindowSnapshotStore {
         }
     }
 
+    func peek(_ target: WindowTarget) -> WindowSnapshot? {
+        entries[WindowKey(target)]?.snapshot
+    }
+
     func cached(_ target: WindowTarget) -> WindowSnapshot? {
         let key = WindowKey(target)
         guard let entry = entries[key] else { return nil }

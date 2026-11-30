@@ -28,6 +28,7 @@ protocol OverlayViewDelegate: AnyObject {
     func overlayView(_ view: OverlayView, didSelectWindows targets: [WindowTarget], modifiers: NSEvent.ModifierFlags)
     /// Multi-window selection changed on one display; the controller mirrors it across all displays.
     func overlayView(_ view: OverlayView, didChangeSelectedWindows targets: [WindowTarget])
+    func pointerHitsWindow(_ target: WindowTarget, at point: CGPoint) -> Bool
     /// Keyboard cycling changed the hovered window; the controller mirrors it across all displays and moves focus.
     func overlayView(_ view: OverlayView, didCycleWindow target: WindowTarget?)
     func overlayView(_ view: OverlayView, cycleAutomaticWindowBackward backward: Bool) -> Bool
@@ -81,6 +82,7 @@ extension OverlayViewDelegate {
         }
     }
     func overlayView(_ view: OverlayView, didChangeSelectedWindows targets: [WindowTarget]) {}
+    func pointerHitsWindow(_ target: WindowTarget, at point: CGPoint) -> Bool { target.frame.contains(point) }
     func overlayView(_ view: OverlayView, didCycleWindow target: WindowTarget?) {}
     func overlayView(_ view: OverlayView, cycleAutomaticWindowBackward backward: Bool) -> Bool { false }
     func overlayView(_ view: OverlayView, confirmAutomaticWindowWith modifiers: NSEvent.ModifierFlags) -> Bool { false }
@@ -113,6 +115,7 @@ final class OverlayView: NSView {
 
     private(set) var mode: Mode = .area
     private var windows: [WindowTarget] = []
+    private var windowPress: (target: WindowTarget?, element: CGRect?)?
     private(set) var hoveredWindow: WindowTarget? {
         didSet { if hoveredWindow != oldValue { leaveElements() } }
     }
@@ -257,6 +260,7 @@ final class OverlayView: NSView {
         clearTransientContent()
         self.mode = mode
         self.windows = windows
+        windowPress = nil
         hoveredWindow = nil
         selectedWindows = []
         highlightedWindow = nil
@@ -432,6 +436,7 @@ final class OverlayView: NSView {
         transientContent.isHidden = mode != .area
         self.mode = mode
         self.windows = windows
+        windowPress = nil
         hoveredWindow = nil
         selectedWindows = []
         highlightedWindow = nil
@@ -472,6 +477,7 @@ final class OverlayView: NSView {
         clearTransientContent()
         capturedFrame = nil
         windows = []
+        windowPress = nil
         hoveredWindow = nil
         selectedWindows = []
         highlightedWindow = nil
@@ -651,6 +657,7 @@ final class OverlayView: NSView {
         }
         self.mode = mode
         self.windows = windows
+        windowPress = nil
         hoveredWindow = nil
         leaveElements()
         selectedWindows = []
@@ -695,7 +702,7 @@ final class OverlayView: NSView {
         if display.frame.contains(globalPointer) {
             withoutAnimation { updatePointer(local(globalPointer)) }
         } else if mode == .window {
-            let hovered = WindowCatalog.target(at: globalPointer, in: windows)
+            let hovered = windows.first { pointerHits($0, at: globalPointer) }
             let spanning = hovered.flatMap { !$0.frame.intersection(display.frame).isEmpty ? $0 : nil }
             withoutAnimation {
                 let hadElement = pickedElement != nil || showsElementHint
@@ -948,7 +955,12 @@ final class OverlayView: NSView {
     // Picking a color takes the pixel when the mouse is released; the ruler draws its box here, on the
     // display the press began on.
     override func mouseDown(with event: NSEvent) {
-        guard mode == .area, !isAnnotating else { return }
+        guard !isAnnotating else { return }
+        if mode == .window {
+            // Alpha can resolve before mouse-up. Keep the target the user saw when pressing.
+            windowPress = (hoveredWindow, pickedElement?.frame)
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
         switch purpose {
         case .color:
@@ -980,7 +992,10 @@ final class OverlayView: NSView {
     func cycleWindow(backward: Bool = false) {
         guard mode == .window, !windows.isEmpty else { return }
         hoveredWindow = WindowCatalog.cycledTarget(
-            from: hoveredWindow, at: pointer.map(global), in: windows, backward: backward
+            from: hoveredWindow, at: pointer.map(global), in: windows, backward: backward,
+            hits: { [weak delegate] target, point in
+                delegate?.pointerHitsWindow(target, at: point) ?? target.frame.contains(point)
+            }
         )
         withoutAnimation { updateSelectionLayers() }
         announceValue()
@@ -1008,9 +1023,11 @@ final class OverlayView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard !isAnnotating else { return }
         if mode == .window {
+            let press = windowPress ?? (hoveredWindow, pickedElement?.frame)
+            windowPress = nil
             let allowsMultiple = purpose.choosesSeveralWindows
-            if allowsMultiple, event.modifierFlags.contains(.shift), let hoveredWindow {
-                toggleSelectedWindow(hoveredWindow)
+            if allowsMultiple, event.modifierFlags.contains(.shift), let target = press.target {
+                toggleSelectedWindow(target)
                 return
             }
             if !selectedWindows.isEmpty {
@@ -1023,11 +1040,11 @@ final class OverlayView: NSView {
                 return
             }
             // A part of the window the wheel went into is taken as an area.
-            if let element = pickedElement {
-                delegate?.overlayView(self, didSelectElement: element.frame, modifiers: event.modifierFlags)
+            if let element = press.element {
+                delegate?.overlayView(self, didSelectElement: element, modifiers: event.modifierFlags)
                 return
             }
-            if let hoveredWindow { delegate?.overlayView(self, didSelectWindow: hoveredWindow, modifiers: event.modifierFlags) }
+            if let target = press.target { delegate?.overlayView(self, didSelectWindow: target, modifiers: event.modifierFlags) }
             return
         }
         switch purpose {
@@ -1869,6 +1886,10 @@ final class OverlayView: NSView {
         loupeCenterOutline.isHidden = !picking
     }
 
+    private func pointerHits(_ target: WindowTarget, at point: CGPoint) -> Bool {
+        delegate?.pointerHitsWindow(target, at: point) ?? target.frame.contains(point)
+    }
+
     private func updatePointer(_ point: CGPoint?) {
         let hadPointer = pointer != nil
         pointer = point
@@ -1884,7 +1905,7 @@ final class OverlayView: NSView {
             return
         }
         if mode == .window {
-            let hovered = point.flatMap { WindowCatalog.target(at: global($0), in: windows) }
+            let hovered = point.flatMap { point in windows.first { pointerHits($0, at: global(point)) } }
             if hovered != hoveredWindow || (hadPointer != (point != nil) && !selectedWindows.isEmpty) {
                 hoveredWindow = hovered
                 updateSelectionLayers()
