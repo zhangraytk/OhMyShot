@@ -1,0 +1,107 @@
+name: Test Build
+
+on:
+  workflow_dispatch:
+  push:
+    # A branch push can bootstrap this workflow before it exists on the default branch.
+    branches:
+      - codex/capture-test
+      - 'codex/capture-test-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.repository == 'zhangraytk/OhMyShot' && github.ref_type == 'branch' && (github.event_name != 'push' || !github.event.deleted)
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/xcode
+        with:
+          xcode: '27.2'
+
+      - name: Create temporary build directory
+        id: scratch
+        run: |
+          directory=$(mktemp -d "$RUNNER_TEMP/ohmyshot-test.XXXXXXXX")
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+
+      - name: Build optimized test app
+        env:
+          SCRATCH: ${{ steps.scratch.outputs.directory }}
+        run: |
+          mkdir "$SCRATCH/source"
+          git archive HEAD | tar -xf - -C "$SCRATCH/source"
+          cd "$SCRATCH/source"
+          Scripts/bootstrap.sh
+          # Ad-hoc signing preserves the share extension's entitlements without a signing certificate.
+          xcodebuild \
+            -project OhMyShot.xcodeproj \
+            -scheme OhMyShot \
+            -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$SCRATCH/DerivedData" \
+            -clonedSourcePackagesDirPath "$SCRATCH/SourcePackages" \
+            -packageCachePath "$SCRATCH/PackageCache" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS=arm64 \
+            CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
+            OMS_BUNDLE_ID_PREFIX=io.github.zhangraytk.test OMS_URL_SCHEME=ohmyshot-test \
+            OMS_UPDATE_FEED_URL= \
+            -quiet build
+
+      - name: Package and verify the installable ZIP
+        id: package
+        env:
+          SCRATCH: ${{ steps.scratch.outputs.directory }}
+        run: |
+          app='OhMyShot Test.app'
+          zip="$SCRATCH/OhMyShot-Test-${GITHUB_SHA:0:12}-$GITHUB_RUN_ATTEMPT.zip"
+          mv "$SCRATCH/DerivedData/Build/Products/Release/OhMyShot.app" "$SCRATCH/$app"
+          ditto -c -k --sequesterRsrc --keepParent "$SCRATCH/$app" "$zip"
+          ditto -x -k "$zip" "$SCRATCH/verification"
+          app="$SCRATCH/verification/$app"
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = io.github.zhangraytk.test.ohmyshot
+          test -z "$(plutil -extract SUFeedURL raw "$plist")"
+          executable=$(plutil -extract CFBundleExecutable raw "$plist")
+          test -x "$app/Contents/MacOS/$executable"
+          test -x "$app/Contents/MacOS/OhMyShot Text Reader"
+          test -d "$app/Contents/PlugIns/OhMyShot Share.appex"
+          test -L "$app/Contents/Frameworks/Sparkle.framework/Sparkle"
+          test -f "$app/Contents/Resources/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib"
+          test "$(lipo -archs "$app/Contents/MacOS/$executable")" = arm64
+          codesign --verify --deep --strict "$app"
+          codesign -dv "$app" 2>&1 | grep -Fx 'Signature=adhoc'
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the test ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.package.outputs.zip }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove temporary build files
+        if: always() && steps.scratch.outputs.directory != ''
+        env:
+          SCRATCH: ${{ steps.scratch.outputs.directory }}
+        run: |
+          case "$SCRATCH" in
+            "$RUNNER_TEMP"/ohmyshot-test.*) rm -rf -- "$SCRATCH" ;;
+            *) exit 1 ;;
+          esac

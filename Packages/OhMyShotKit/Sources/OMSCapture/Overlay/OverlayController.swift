@@ -405,17 +405,15 @@ public final class OverlayController {
 
     /// Creates the panels for the current displays ahead of time, so the hotkey only has to show them.
     public func prepare() {
-        prepare(refreshing: nil)
+        prepare(in: currentLayout, refreshing: false)
     }
 
-    /// Recreates a display's panel before a new selection so macOS binds it to the active Space again.
-    func prepare(refreshing displayID: CGDirectDisplayID?) {
-        let layout = currentLayout
+    private func prepare(in layout: DisplayLayout, refreshing: Bool) {
         for (id, entry) in entries {
             if isActive, id == annotatedDisplay, Self.keepsAnnotating(on: entry.view.display, in: layout) {
                 continue
             }
-            if id != displayID,
+            if !refreshing,
                let current = layout.display(id: id),
                current.frame == entry.view.display.frame,
                current.pixelSize == entry.view.display.pixelSize,
@@ -423,7 +421,7 @@ public final class OverlayController {
                 continue
             }
             entry.panel.orderOut(nil)
-            if id == displayID { entry.panel.close() }
+            if refreshing { entry.panel.close() }
             entries[id] = nil
         }
         for display in layout.displays where entries[display.id] == nil {
@@ -480,11 +478,11 @@ public final class OverlayController {
         allInOneMode = restoringAllInOneMode
         allInOneAreaOnly = restoringAllInOneAreaOnly
 
-        // Recreate the primary display's panel each session. A panel reused after appearing alongside a full-screen
-        // app can remain associated with the previous Space, leaving later selections invisible on that display.
-        prepare(refreshing: currentLayout.primary?.id)
-        let pointer = NSEvent.mouseLocation
+        // Recreate every display's panel each session. A reused panel can remain associated with the previous Space,
+        // leaving later selections invisible on that display after a full-screen app changes Spaces.
         let layout = currentLayout
+        prepare(in: layout, refreshing: true)
+        let pointer = NSEvent.mouseLocation
         let pointerDisplay = layout.display(at: pointer) ?? layout.primary
         if presentsPanels, purpose == .screenshot, !self.options.recapturesLive {
             let current = WindowCatalog.captureScene(layout: layout, excludingPID: windowsExcluded)
@@ -609,9 +607,13 @@ public final class OverlayController {
                 PopupWindowPixels.processingNativeSnapshot(try await source.capture(target, showsCursor: true))
             }
         }
-        snapshotStore = WindowSnapshotStore(sessionID: sessionID, scheduler: snapshotScheduler) { [weak self] target in
+        snapshotStore = WindowSnapshotStore(
+            sessionID: sessionID, scheduler: snapshotScheduler,
+            captureNative: { PopupWindowPixels.processingNativeSnapshot(try await source.capture($0)) }
+        ) { [weak self] target in
             try await Self.captureSelectionSnapshot(
                 target, sessionID: sessionID, native: { try await source.capture($0) },
+                prefersFrozenDisplay: !snapshotOptions.showsCursor && self?.prefersFrozenDisplay(for: target) == true,
                 pregrab: { self?.pregrabbedWindow(for: target) },
                 fallback: { self?.frozenWindowSnapshot(for: target) }
             )
@@ -889,6 +891,7 @@ public final class OverlayController {
             try? await Task.sleep(for: .milliseconds(150))
             guard let self, isActive, session == self.session else { return }
             Log.capture.notice("Overlay shown (\(self.holdsStill ? "frozen" : "live", privacy: .public)): app active \(NSApp?.isActive ?? false, privacy: .public), keyboard \(NSApp?.keyWindow is OverlayPanel, privacy: .public)")
+            Log.capture.info("Overlay session \(session, privacy: .public) panels: \(self.panelStates, privacy: .public)")
         }
     }
 
@@ -1044,10 +1047,17 @@ public final class OverlayController {
 
     func injectWindowSnapshots(
         includesCursor: Bool = false,
+        captureNative: (@MainActor (UUID, WindowTarget) async throws -> WindowSnapshot)? = nil,
         capture: @escaping @MainActor (UUID, WindowTarget) async throws -> WindowSnapshot
     ) {
         let sessionID = UUID()
-        let store = WindowSnapshotStore(sessionID: sessionID, scheduler: snapshotScheduler) { target in
+        let nativeCapture: (@MainActor (WindowTarget) async throws -> WindowSnapshot)?
+        if let captureNative {
+            nativeCapture = { target in try await captureNative(sessionID, target) }
+        } else {
+            nativeCapture = nil
+        }
+        let store = WindowSnapshotStore(sessionID: sessionID, scheduler: snapshotScheduler, captureNative: nativeCapture) { target in
             try await capture(sessionID, target)
         }
         if includesCursor {
@@ -1277,9 +1287,20 @@ public final class OverlayController {
         // bounds and no foreground intersection. The overlay panels are excluded from the pixels.
         let overlays = Set(entries.values.map { CGWindowID(clamping: $0.panel.windowNumber) })
         let current = WindowCatalog.captureScene(layout: currentLayout, excludingOccluders: overlays)
-        let verified = candidates.filter { current.unobscured.contains($0) }
+        let verified = candidates.filter { candidate in
+            current.unobscured.contains(candidate)
+                || Self.remainsFullscreenAfterTopInsetChange(candidate, among: current.unobscured, on: display)
+        }
         guard !verified.isEmpty else { return }
         frozenWindowDisplays[frame.displayID] = (frame, verified, Date())
+    }
+
+    static func remainsFullscreenAfterTopInsetChange(
+        _ original: WindowTarget, among currentTargets: [WindowTarget], on display: DisplayInfo
+    ) -> Bool {
+        guard let pid = original.pid, original.fitsFullscreen(on: display, topInset: 0...64),
+              let live = currentTargets.first(where: { $0.id == original.id && $0.pid == pid }) else { return false }
+        return live.fitsFullscreen(on: display, topInset: 0...64)
     }
 
     static func transientPregrabTargets(_ targets: [WindowTarget], near pointer: CGPoint, on display: DisplayInfo) -> [WindowTarget] {
@@ -1437,6 +1458,15 @@ public final class OverlayController {
         return snapshot
     }
 
+    public func prefersFrozenDisplay(for target: WindowTarget) -> Bool {
+        let layout = currentLayout
+        if target.fillsDisplay(in: layout) { return true }
+        // Chrome may report only the page surface while its native snapshot still has the display's height.
+        guard let display = target.display(in: layout), target.fitsFullscreen(on: display, topInset: 40...64),
+              let pid = target.pid else { return false }
+        return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.google.Chrome"
+    }
+
     public func frozenWindowSnapshot(for target: WindowTarget) -> WindowSnapshot? {
         if let snapshot = frozenWindowSnapshots[target.id], snapshot.target == target { return snapshot }
         guard let display = frozenWindowDisplays.values.first(where: { $0.targets.contains(target) }),
@@ -1451,10 +1481,11 @@ public final class OverlayController {
 
     static func captureSelectionSnapshot(
         _ target: WindowTarget, sessionID: UUID, native: (WindowTarget) async throws -> WindowSnapshot,
+        prefersFrozenDisplay: Bool = false,
         pregrab: () -> WindowSnapshot?, fallback: () -> WindowSnapshot?
     ) async throws -> WindowSnapshot {
         let selected: WindowSnapshot
-        if let snapshot = pregrab() ?? (target.isFocusSensitive ? fallback() : nil) {
+        if let snapshot = pregrab() ?? (target.isFocusSensitive || prefersFrozenDisplay ? fallback() : nil) {
             selected = snapshot
         } else {
             do {
@@ -1528,7 +1559,7 @@ public final class OverlayController {
     /// Panel visibility per display, for scripted checks.
     public var panelStates: String {
         entries.map { id, entry in
-            "\(id): visible=\(entry.panel.isVisible) onActiveSpace=\(entry.panel.isOnActiveSpace) occluded=\(!entry.panel.occlusionState.contains(.visible)) key=\(entry.panel.isKeyWindow)"
+            "\(id): window=\(entry.panel.windowNumber) frame=\(NSStringFromRect(entry.panel.frame)) visible=\(entry.panel.isVisible) onActiveSpace=\(entry.panel.isOnActiveSpace) occluded=\(!entry.panel.occlusionState.contains(.visible)) key=\(entry.panel.isKeyWindow) firstFrame=\(frameLeases[id] != nil)"
         }.sorted().joined(separator: "; ")
     }
 
@@ -1912,6 +1943,9 @@ public final class OverlayController {
         entries[display.id]?.view.show(previewFrame, frozen: holdsStill)
         frameLeases[display.id] = ActiveResources.shared.acquire(.frameBuffer)
         displayFrameArrived = true
+        if presentsPanels {
+            Log.capture.info("Overlay session \(self.session, privacy: .public) first frame on display \(display.id, privacy: .public)")
+        }
     }
 
     private func captureOverlayDisplay(
@@ -2103,9 +2137,7 @@ public final class OverlayController {
         nudged = false
         let layout = currentLayout
         let pointerDisplay = layout.display(at: pointer) ?? display
-        if mode == .window, windows.isEmpty {
-            windows = windowSnapshot(layout, windowsExcluded)
-        }
+        if mode == .window { windows = windowSelectionTargets(in: layout) }
         CATransaction.flush()
         for (id, entry) in entries {
             entry.panel.level = OverlayPanel.selectionLevel
@@ -2116,7 +2148,9 @@ public final class OverlayController {
                 showsToolbar: id == pointerDisplay.id && purpose.showsModeBar,
                 pointer: pointer
             )
-            showPreservedTransientWindows(on: entry.view, whenReturningTo: mode)
+            if !holdsStill {
+                showPreservedTransientWindows(on: entry.view, whenReturningTo: mode)
+            }
             entry.view.markPurpose(nil)
             if presentsPanels, !entry.panel.isVisible {
                 entry.panel.orderFrontRegardless()
@@ -2167,7 +2201,7 @@ public final class OverlayController {
         }
         deferredCapture = choice
         if selectionSnapshotTask == nil {
-            prepareSetupSnapshots(setup, targets: allInOneCaptureWindows, retrying: true)
+            prepareSetupSnapshots(setup, targets: allInOneCaptureWindows, retrying: true, retryingText: choice == .text)
         }
     }
 
@@ -2514,28 +2548,35 @@ extension OverlayController {
         }
     }
 
-    private func prepareSetupSnapshots(_ setup: AllInOneSetupView, targets: [WindowTarget], retrying: Bool = false) {
+    private func prepareSetupSnapshots(
+        _ setup: AllInOneSetupView, targets: [WindowTarget], retrying: Bool = false, retryingText: Bool = false
+    ) {
         guard let store = snapshotStore, !targets.isEmpty else { return }
         let ordered = orderedForComposition(targets)
         let cursorTarget = Self.cursorSnapshotTarget(in: ordered, at: pointer ?? NSEvent.mouseLocation)
-        let cursorStore = cursorSnapshotStore
+        let cursorStore = retryingText ? nil : cursorSnapshotStore
         let refreshCatalog = retrying ? refreshSnapshotCatalog : nil
         setup.setWindowSnapshotStatus(String(localized: "Loading preview…", bundle: .module))
         selectionSnapshotTask = Task { [weak self, weak setup] in
             do {
                 try await Self.refreshSnapshotCatalogBestEffort(refreshCatalog)
-                let snapshots = try await Self.loadSetupSnapshots(ordered, store: store, cursorStore: cursorStore, cursorTarget: cursorTarget)
+                let snapshots = try await Self.loadSetupSnapshots(
+                    ordered, store: store, cursorStore: cursorStore, cursorTarget: cursorTarget,
+                    requiresIsolatedText: retryingText
+                )
                 guard let self, let setup, self.setup === setup, store === snapshotStore else { return }
                 try await showReadySetupSnapshots(snapshots, in: setup)
             } catch {
                 guard let self, let setup, self.setup === setup, store === snapshotStore, !Task.isCancelled else { return }
                 showSetupSnapshotFailure(error, in: setup)
+                if retryingText { onWindowSnapshotError?(setup.area) }
             }
         }
     }
 
     private static func loadSetupSnapshots(
-        _ ordered: [WindowTarget], store: WindowSnapshotStore, cursorStore: WindowSnapshotStore?, cursorTarget: WindowTarget?
+        _ ordered: [WindowTarget], store: WindowSnapshotStore, cursorStore: WindowSnapshotStore?,
+        cursorTarget: WindowTarget?, requiresIsolatedText: Bool = false
     ) async throws -> [WindowSnapshot] {
         var withCursor: WindowSnapshot?
         if let cursorStore, let cursorTarget, !cursorTarget.isFocusSensitive {
@@ -2552,7 +2593,8 @@ extension OverlayController {
                 snapshots.append(withCursor)
                 continue
             }
-            let snapshot = try await store.snapshot(for: target, priority: .selection)
+            let requiresNative = requiresIsolatedText && (target.isPopupMenu || target.isFocusSensitive)
+            let snapshot = try await store.snapshot(for: target, priority: .selection, requiresNative: requiresNative)
             try Task.checkCancellation()
             try store.pin(snapshot)
             snapshots.append(snapshot)
@@ -3408,7 +3450,7 @@ extension OverlayController: OverlayViewDelegate {
         windows = windowSelectionTargets(in: currentLayout)
         for entry in entries.values where entry.view.mode == .window {
             entry.view.switchMode(to: .window, windows: windows)
-            if windowCaptureScene?.targets.contains(where: \.isFocusSensitive) == true {
+            if !holdsStill, windowCaptureScene?.targets.contains(where: \.isFocusSensitive) == true {
                 showPreservedTransientWindows(on: entry.view)
             }
         }

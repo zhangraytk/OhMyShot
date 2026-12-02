@@ -26,13 +26,14 @@ struct OverlayPanelTests {
         #expect(!panel.collectionBehavior.contains(.fullScreenAuxiliary))
     }
 
-    @Test func beginRefreshesThePrimaryPanelBeforeEachSelection() throws {
-        let display = DisplayInfo(
-            id: 1, name: "Primary", frame: CGRect(x: 0, y: 0, width: 800, height: 600),
-            pixelSize: CGSize(width: 1600, height: 1200), backingScale: 2, maximumPotentialEDR: 1
-        )
+    @Test func beginRefreshesEveryDisplayPanelBeforeEachSelection() throws {
+        let displays = [CGPoint.zero, CGPoint(x: 800, y: 0), CGPoint(x: 0, y: 600)].enumerated().map { index, origin in
+            DisplayInfo(id: CGDirectDisplayID(index + 1), name: "Display \(index + 1)",
+                        frame: CGRect(origin: origin, size: CGSize(width: 800, height: 600)),
+                        pixelSize: CGSize(width: 800, height: 600), backingScale: 1, maximumPotentialEDR: 1)
+        }
         let controller = OverlayController(
-            layoutProvider: { DisplayLayout(displays: [display]) },
+            layoutProvider: { DisplayLayout(displays: displays) },
             capturer: ScreenCapturer(content: ShareableContentCache())
         )
         controller.presentsPanels = false
@@ -40,21 +41,39 @@ struct OverlayPanelTests {
         defer { controller.cancel() }
 
         controller.prepare()
-        let prepared = controller.debugPanel(for: display.id)
-        controller.injectedFrames = [display.id: try solidFrame(on: display)]
+        let prepared = try displays.map { try #require(controller.debugPanel(for: $0.id)) }
+        let frames = try Dictionary(uniqueKeysWithValues: displays.map { ($0.id, try solidFrame(on: $0)) })
+        controller.injectedFrames = frames
         controller.begin(mode: .area, purpose: .screenshot) { _ in }
-        let first = controller.debugPanel(for: display.id)
-
-        #expect(prepared != nil)
-        #expect(first != nil)
-        #expect(prepared !== first)
+        let first = try displays.map { try #require(controller.debugPanel(for: $0.id)) }
 
         controller.cancel()
-        controller.injectedFrames = [display.id: try solidFrame(on: display)]
+        controller.injectedFrames = frames
         controller.begin(mode: .area, purpose: .screenshot) { _ in }
-        let second = controller.debugPanel(for: display.id)
+        let second = try displays.map { try #require(controller.debugPanel(for: $0.id)) }
 
-        #expect(second != nil)
-        #expect(first !== second)
+        for index in displays.indices {
+            #expect(prepared[index] !== first[index])
+            #expect(first[index] !== second[index])
+            #expect(second[index].frame == displays[index].frame)
+        }
+    }
+
+    @Test(arguments: [CGPoint.zero, CGPoint(x: 800, y: -300)])
+    func keepsFullscreenFrameWhenTheTopBandChanges(origin: CGPoint) {
+        let display = DisplayInfo(id: 1, name: "Display", frame: CGRect(origin: origin, size: .init(width: 800, height: 600)),
+                                  pixelSize: .init(width: 1600, height: 1200), backingScale: 2, maximumPotentialEDR: 1)
+        let full = WindowTarget(id: 42, frame: display.frame, ownerName: "Chrome", title: nil, pid: 7)
+        var pageFrame = full.frame
+        pageFrame.size.height -= 47
+        let page = WindowTarget(id: 42, frame: pageFrame, ownerName: "Chrome", title: nil, pid: 7)
+        let moved = WindowTarget(id: 42, frame: pageFrame.offsetBy(dx: 4, dy: 0), ownerName: "Chrome", title: nil, pid: 7)
+        let replaced = WindowTarget(id: 42, frame: pageFrame, ownerName: "Chrome", title: nil, pid: 8)
+
+        #expect(OverlayController.remainsFullscreenAfterTopInsetChange(full, among: [page], on: display))
+        #expect(OverlayController.remainsFullscreenAfterTopInsetChange(page, among: [full], on: display))
+        #expect(!OverlayController.remainsFullscreenAfterTopInsetChange(full, among: [], on: display))
+        #expect(!OverlayController.remainsFullscreenAfterTopInsetChange(full, among: [moved], on: display))
+        #expect(!OverlayController.remainsFullscreenAfterTopInsetChange(full, among: [replaced], on: display))
     }
 }

@@ -147,17 +147,52 @@ struct WindowCatalogTests {
         #expect(existing.retainingTransientTargets([menu]).targets == [menu, app])
     }
 
-    @Test func onScreenAccessoryPanelsAreEligibleOnlyAtSupportedLevels() {
-        let frame = CGRect(x: 100, y: 120, width: 400, height: 200)
+    @Test func pickerIncludesNativePanelsAndGenuineSystemDialogs() {
+        let floating = Int(CGWindowLevelForKey(.floatingWindow))
+        let modal = Int(CGWindowLevelForKey(.modalPanelWindow))
+        #expect(WindowCatalog.pickerChoiceKind(
+            layer: floating, frame: CGRect(x: 0, y: 0, width: 64, height: 48), isOnScreen: true,
+            policy: .regular, ownerName: "Finder"
+        ) == false)
+        #expect(WindowCatalog.pickerChoiceKind(
+            layer: modal, frame: CGRect(x: 0, y: 0, width: 320, height: 200), isOnScreen: true,
+            policy: .prohibited, ownerName: "Open and Save Panel Service", bundleIdentifier: "com.apple.appkit.xpc.openAndSavePanelService"
+        ) == false)
+        #expect(WindowCatalog.pickerChoiceKind(
+            layer: modal, frame: CGRect(x: 0, y: 0, width: 320, height: 200), isOnScreen: true,
+            policy: .regular, ownerName: "Control Center", bundleIdentifier: "com.apple.controlcenter"
+        ) == nil)
+    }
+
+    @Test func pickerRejectsTooltipsAndCaptureOverlays() {
+        let frame = CGRect(x: 0, y: 0, width: 180, height: 100)
+        #expect(WindowCatalog.pickerChoiceKind(
+            layer: Int(CGWindowLevelForKey(.helpWindow)), frame: frame, isOnScreen: true,
+            policy: .regular, ownerName: "Finder"
+        ) == nil)
+        #expect(WindowCatalog.pickerChoiceKind(
+            layer: 0, frame: frame, isOnScreen: true, policy: .regular,
+            ownerName: "screencaptureui", bundleIdentifier: "com.apple.screencaptureui"
+        ) == nil)
+        #expect(WindowCatalog.pickerChoiceKind(
+            layer: 0, frame: frame, isOnScreen: true, policy: .regular,
+            ownerName: "Window Server"
+        ) == nil)
+    }
+
+    @Test func nativeFloatingPanelsAreAvailableToOnScreenSelection() {
+        let frame = CGRect(x: 100, y: 120, width: 64, height: 48)
         let panel = windowInfo(
             id: 2, pid: 10, layer: Int(CGWindowLevelForKey(.floatingWindow)), ownerName: "Accessory", frame: frame
         )
         let tooltip = windowInfo(
             id: 3, pid: 10, layer: Int(CGWindowLevelForKey(.helpWindow)), ownerName: "Accessory", frame: frame
         )
-        #expect(WindowCatalog.isAccessoryPanel(panel, isAccessory: true, isOwnApplication: false))
-        #expect(!WindowCatalog.isAccessoryPanel(panel, isAccessory: true, isOwnApplication: true))
-        #expect(!WindowCatalog.isAccessoryPanel(tooltip, isAccessory: true, isOwnApplication: false))
+        let scene = WindowCatalog.captureScene(in: [panel, tooltip], layout: DisplayLayout(displays: [
+            DisplayInfo(id: 1, name: "Main", frame: CGRect(x: 0, y: 0, width: 800, height: 600),
+                        pixelSize: CGSize(width: 800, height: 600), backingScale: 1, maximumPotentialEDR: 1)
+        ]), ownPID: 7, bundleIdentifier: { _ in nil }) { _ in .regular }
+        #expect(scene.targets.map(\.id) == [2])
     }
 
     @Test func rejectsSystemChromeAndOffscreenHelperPlaceholders() {

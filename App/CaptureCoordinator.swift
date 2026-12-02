@@ -996,7 +996,8 @@ final class CaptureCoordinator {
     private func captureSelectionSnapshot(
         _ target: WindowTarget, pregrab: WindowSnapshot?, fallback: WindowSnapshot?, effective: ResolvedCaptureOptions
     ) async throws -> WindowSnapshot {
-        if let snapshot = pregrab ?? (target.isFocusSensitiveWindow ? fallback : nil) { return snapshot }
+        let prefersFrozen = !effective.showsPointer && overlay.prefersFrozenDisplay(for: target)
+        if let snapshot = pregrab ?? (target.isFocusSensitiveWindow || prefersFrozen ? fallback : nil) { return snapshot }
         do {
             return try await capturer.captureWindowSelectionSnapshot(
                 target, shadow: effective.windowShadow, layout: displays.layout, showsCursor: effective.showsPointer

@@ -140,7 +140,10 @@ final class WindowSnapshotStore {
 
     private final class Request {
         let id = UUID()
+        let requiresNative: Bool
         var waiters: [UUID: Waiter] = [:]
+
+        init(requiresNative: Bool) { self.requiresNative = requiresNative }
 
         var priority: Priority {
             waiters.values.contains { $0.priority == .selection } ? .selection : .prefetch
@@ -150,6 +153,7 @@ final class WindowSnapshotStore {
     private let sessionID: UUID
     private let scheduler: WindowSnapshotScheduler
     private let budgetBytes: Int
+    private let captureNative: (@MainActor (WindowTarget) async throws -> WindowSnapshot)?
     private let capture: @MainActor (WindowTarget) async throws -> WindowSnapshot
     private var entries: [WindowKey: Entry] = [:]
     private var recency: [WindowKey] = []
@@ -159,28 +163,40 @@ final class WindowSnapshotStore {
 
     init(
         sessionID: UUID, scheduler: WindowSnapshotScheduler, budgetBytes: Int = 192 * 1024 * 1024,
+        captureNative: (@MainActor (WindowTarget) async throws -> WindowSnapshot)? = nil,
         capture: @escaping @MainActor (WindowTarget) async throws -> WindowSnapshot
     ) {
         self.sessionID = sessionID
         self.scheduler = scheduler
         self.budgetBytes = max(0, budgetBytes)
+        self.captureNative = captureNative
         self.capture = capture
     }
 
-    func snapshot(for target: WindowTarget, priority: Priority) async throws -> WindowSnapshot {
+    func snapshot(for target: WindowTarget, priority: Priority, requiresNative: Bool = false) async throws -> WindowSnapshot {
         try Task.checkCancellation()
         guard !isClosed else { throw CancellationError() }
-        if let snapshot = cached(target) { return snapshot }
+        let key = WindowKey(target)
+        if let snapshot = cached(target) {
+            if !requiresNative || !snapshot.isFrozenDisplayCrop { return snapshot }
+            if let entry = entries.removeValue(forKey: key) { usedBytes -= entry.bytes }
+            recency.removeAll { $0 == key }
+        }
+        if requiresNative, requests[key]?.requiresNative == false { cancelRequest(for: key) }
 
-        let snapshot = try await requestSnapshot(for: target, priority: priority)
+        let snapshot = try await requestSnapshot(for: target, priority: priority, requiresNative: requiresNative)
         try Task.checkCancellation()
         guard !isClosed else { throw CancellationError() }
+        guard !requiresNative || !snapshot.isFrozenDisplayCrop else { throw StoreError.invalidSnapshot }
         return snapshot
     }
 
-    private func requestSnapshot(for target: WindowTarget, priority: Priority) async throws -> WindowSnapshot {
+    private func requestSnapshot(
+        for target: WindowTarget, priority: Priority, requiresNative: Bool
+    ) async throws -> WindowSnapshot {
         let key = WindowKey(target)
         let waiterID = UUID()
+        let capture = requiresNative ? captureNative ?? self.capture : self.capture
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let waiter = Waiter(priority: priority, continuation: continuation)
@@ -188,13 +204,17 @@ final class WindowSnapshotStore {
                     request.waiters[waiterID] = waiter
                     scheduler.setPriority(request.priority, for: request.id)
                 } else {
-                    let request = Request()
+                    let request = Request(requiresNative: requiresNative)
                     request.waiters[waiterID] = waiter
                     requests[key] = request
                     scheduler.enqueue(id: request.id, priority: priority) { [weak self, capture] in
                         let result: Result<WindowSnapshot, any Error>
                         do {
-                            result = .success(try await capture(target))
+                            let snapshot = try await capture(target)
+                            guard !requiresNative || !snapshot.isFrozenDisplayCrop else {
+                                throw StoreError.invalidSnapshot
+                            }
+                            result = .success(snapshot)
                         } catch {
                             result = .failure(error)
                         }
