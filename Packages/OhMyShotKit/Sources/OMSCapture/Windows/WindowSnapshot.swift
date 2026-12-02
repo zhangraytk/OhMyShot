@@ -37,6 +37,12 @@ nonisolated public struct WindowSnapshot: Sendable {
     }
 
     public func selectionPictureFrame(in layout: DisplayLayout) -> CGRect {
+        // A native picture already registered to the bottom of the page and extending
+        // above it has an absolute position, even if the catalog still shows a taller window.
+        if frame.windowPictureFrame == pictureFrame, pictureFrame.origin == frame.frame.origin,
+           pictureFrame.height > frame.frame.height {
+            return pictureFrame
+        }
         // ScreenCaptureKit can include the full-screen titlebar in a display-sized bitmap even though
         // the catalog and filter rect both describe only the content window below it.
         if let display = layout.displays.first(where: matchesDisplayBitmap) {

@@ -6,6 +6,69 @@ import Testing
 @testable import OMSCore
 
 struct ScreenCapturerTests {
+    @Test func chromeFullscreenPictureUsesTheMeasuredToolbarOnEachDisplay() {
+        let displays: [(bounds: CGRect, topInset: CGFloat, toolbarHeight: CGFloat, scale: CGFloat)] = [
+            (CGRect(x: 0, y: 0, width: 2560, height: 1440), 47, 47, 2),
+            (CGRect(x: 2560, y: 106, width: 1470, height: 956), 80, 47, 2),
+            (CGRect(x: 960, y: 1440, width: 1600, height: 900), 38, 38, 1)
+        ]
+        for (display, topInset, toolbarHeight, scale) in displays {
+            let window = CGRect(x: display.minX, y: display.minY, width: display.width, height: display.height - topInset)
+            let toolbar = CGRect(x: window.minX, y: window.maxY, width: window.width, height: toolbarHeight)
+            let expected = window.union(toolbar)
+            let pixels = CGSize(width: expected.width * scale, height: expected.height * scale)
+            #expect(ScreenCapturer.chromeFullscreenPictureFrame(
+                window: window, display: display, pixelSize: pixels, scale: scale, toolbarFrames: { [toolbar] }
+            ) == expected)
+        }
+    }
+
+    @Test func chromeFullscreenPictureRequiresAFlushMatchingToolbarAndNativeWidth() {
+        let display = CGRect(x: 2560, y: 106, width: 1470, height: 956)
+        let window = CGRect(x: 2560, y: 106, width: 1470, height: 876)
+        let toolbar = CGRect(x: 2560, y: window.maxY, width: 1470, height: 47)
+        let pixels = CGSize(width: 2940, height: 1846)
+
+        for candidates in [[], [toolbar.offsetBy(dx: 0, dy: 3)], [toolbar.insetBy(dx: 1, dy: 0)]] {
+            #expect(ScreenCapturer.chromeFullscreenPictureFrame(
+                window: window, display: display, pixelSize: pixels, scale: 2, toolbarFrames: { candidates }
+            ) == nil)
+        }
+        for size in [CGSize(width: 2940, height: 1752), CGSize(width: 2940, height: 1842), CGSize(width: 2944, height: 1846)] {
+            #expect(ScreenCapturer.chromeFullscreenPictureFrame(
+                window: window, display: display, pixelSize: size, scale: 2, toolbarFrames: { [toolbar] }
+            ) == nil)
+        }
+        #expect(ScreenCapturer.chromeFullscreenPictureFrame(
+            window: window.offsetBy(dx: 0, dy: 20), display: display, pixelSize: pixels, scale: 2,
+            toolbarFrames: { [toolbar.offsetBy(dx: 0, dy: 20)] }
+        ) == nil)
+        #expect(ScreenCapturer.chromeFullscreenPictureFrame(
+            window: toolbar, display: display, pixelSize: pixels, scale: 2, toolbarFrames: { [window] }
+        ) == nil)
+    }
+
+    @Test func chromeTopStripWindowCanRegisterAFullDisplayBitmap() {
+        let display = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let toolbar = CGRect(x: 0, y: 1393, width: 2560, height: 47)
+        let page = CGRect(x: 0, y: 0, width: 2560, height: 1393)
+        #expect(ScreenCapturer.chromeFullscreenPictureFrame(
+            window: toolbar, display: display, pixelSize: CGSize(width: 5120, height: 2880), scale: 2,
+            toolbarFrames: { [page] }
+        ) == display)
+
+        for unrelated in [page.offsetBy(dx: 0, dy: 2), CGRect(x: 0, y: 0, width: 2560, height: 1300)] {
+            #expect(ScreenCapturer.chromeFullscreenPictureFrame(
+                window: toolbar, display: display, pixelSize: CGSize(width: 5120, height: 2880), scale: 2,
+                toolbarFrames: { [unrelated] }
+            ) == nil)
+        }
+        #expect(ScreenCapturer.chromeFullscreenPictureFrame(
+            window: toolbar, display: display, pixelSize: CGSize(width: 5120, height: 2786), scale: 2,
+            toolbarFrames: { [page] }
+        ) == nil)
+    }
+
     @Test func displayBoundWindowCaptureRequiresAVisibleWindowFullyOnOneDisplay() {
         let displays = [CGRect(x: 0, y: 0, width: 1200, height: 800), CGRect(x: 1200, y: 0, width: 1600, height: 900)]
         #expect(ScreenCapturer.displayBoundWindowIndex(

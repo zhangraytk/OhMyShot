@@ -1,5 +1,6 @@
 import CoreGraphics
 import OMSCore
+import OSLog
 
 /// A bit per source pixel. Keep partial opacity hittable, including translucent panels and antialiased edges.
 nonisolated struct WindowAlphaMask: Sendable {
@@ -92,6 +93,15 @@ final class WindowPointerHitTester {
                     snapshot = cached
                 } else {
                     snapshot = try? await store.snapshot(for: target, priority: .prefetch)
+                }
+                let isChrome = target.ownerName.lowercased().contains("chrome")
+                if let snapshot, isChrome || target.fillsDisplay(in: layout) {
+                    let frame = snapshot.selectionFrame(in: layout)
+                    let picture = snapshot.selectionPictureFrame(in: layout)
+                    let kind = target.ownerName.lowercased().contains("chrome") ? "chrome" : "fullscreen-other"
+                    Log.capture.info(
+                        "Window hit-map geometry kind=\(kind, privacy: .public) accepted=\(Self.canMap(snapshot, onto: target, in: layout), privacy: .public) target=\(NSStringFromRect(target.frame), privacy: .public) selection=\(NSStringFromRect(frame), privacy: .public) picture=\(NSStringFromRect(picture), privacy: .public) capture=\(NSStringFromRect(snapshot.frame.frame), privacy: .public) pixels=\(snapshot.frame.image.width)x\(snapshot.frame.image.height, privacy: .public) scale=\(snapshot.pixelsPerPoint, privacy: .public)"
+                    )
                 }
                 let result: (alpha: WindowAlphaMask, frame: CGRect)?
                 if let snapshot, Self.canMap(snapshot, onto: target, in: layout), !Task.isCancelled {

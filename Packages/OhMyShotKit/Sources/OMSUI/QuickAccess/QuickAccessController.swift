@@ -637,7 +637,8 @@ public final class QuickAccessController {
     /// Keeps the visible cards in their corner of the display, clearing the oldest ones into the hover stack when
     /// the display is short. The panel grows before the cards move up, and shrinks only after they have moved down.
     private func present(entering: UUID?, on displayID: CGDirectDisplayID) {
-        guard let screen = NSScreen.screens.first(where: { $0.cgDirectDisplayID == displayID }) ?? NSScreen.main else { return }
+        let screens = NSScreen.screens
+        guard let screen = screens.first(where: { $0.cgDirectDisplayID == displayID }) ?? NSScreen.main else { return }
         let visible = screen.visibleFrame
         let preferences = actions.preferences()
         let margin = CardStackView.margin
@@ -646,9 +647,12 @@ public final class QuickAccessController {
         stack.size = preferences.size
         stack.corner = preferences.corner
         guard let panel else { return }
-        let frame = QuickAccessPlacement.panelFrame(
+        let cornerFrame = QuickAccessPlacement.panelFrame(
             corner: preferences.corner, visible: visible, panelWidth: CardStackView.width(for: preferences.size),
             panelHeight: CardStackView.height(for: visibleItems, size: preferences.size), margin: margin
+        )
+        let frame = QuickAccessPlacement.keepingPanelOnDisplay(
+            cornerFrame, display: screen.frame, neighboringDisplays: screens.filter { $0.frame != screen.frame }.map(\.frame)
         )
         let oldFrame = panel.frame
         let sameEdge = abs(oldFrame.minX - frame.minX) < 0.5

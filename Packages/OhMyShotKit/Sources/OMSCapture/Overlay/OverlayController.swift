@@ -482,6 +482,12 @@ public final class OverlayController {
         // leaving later selections invisible on that display after a full-screen app changes Spaces.
         let layout = currentLayout
         prepare(in: layout, refreshing: true)
+        if presentsPanels, mode == .window {
+            let displays = layout.displays.map { display in
+                "primary=\(display.id == layout.primary?.id) frame=\(NSStringFromRect(display.frame)) pixels=\(display.pixelSize) scale=\(display.pixelsPerPoint)"
+            }.joined(separator: "; ")
+            Log.capture.info("Window-selection session started: \(displays, privacy: .public)")
+        }
         let pointer = NSEvent.mouseLocation
         let pointerDisplay = layout.display(at: pointer) ?? layout.primary
         if presentsPanels, purpose == .screenshot, !self.options.recapturesLive {
@@ -1944,7 +1950,11 @@ public final class OverlayController {
         frameLeases[display.id] = ActiveResources.shared.acquire(.frameBuffer)
         displayFrameArrived = true
         if presentsPanels {
-            Log.capture.info("Overlay session \(self.session, privacy: .public) first frame on display \(display.id, privacy: .public)")
+            let mode = entries[display.id]?.view.mode
+            let isPrimary = display.id == currentLayout.primary?.id
+            Log.capture.info(
+                "Overlay session \(self.session, privacy: .public) first frame primary=\(isPrimary, privacy: .public) mode=\(String(describing: mode), privacy: .public) display=\(NSStringFromRect(display.frame), privacy: .public) capture=\(NSStringFromRect(frame.frame), privacy: .public) pixels=\(frame.image.width)x\(frame.image.height, privacy: .public) scale=\(frame.pixelsPerPoint, privacy: .public)"
+            )
         }
     }
 

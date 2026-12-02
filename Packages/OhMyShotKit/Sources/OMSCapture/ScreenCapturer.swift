@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import OMSCore
+import OSLog
 import ScreenCaptureKit
 
 /// Takes screenshots through ScreenCaptureKit, always with a filter that leaves this app's own
@@ -180,7 +181,7 @@ public final class ScreenCapturer {
             let currentBounds = try Self.currentBounds(of: target, expectedPID: target.pid ?? window.owningApplication?.processID)
             let captureShadow = shadow && !target.hasPaddedPopupBounds
             let capture = try await windowFilter(window)
-            let frame = try await ScreenCapturer.captureNativeWindow(
+            let (capturedFrame, nativeScale) = try await ScreenCapturer.captureNativeWindow(
                 window, target: target, capture: capture, shadow: captureShadow, layout: layout,
                 showsCursor: showsCursor, currentBounds: currentBounds
             )
@@ -196,10 +197,22 @@ public final class ScreenCapturer {
             }
             let capturedAt = Date()
             try Task.checkCancellation()
-            let scale = CGFloat(capture.filter.pointPixelScale)
+            let positionedFrame = ScreenCapturer.positionedChromeFullscreenPicture(
+                capturedFrame, window: refreshed, layout: layout, scale: nativeScale, windows: cachedWindows?.windows ?? []
+            )
+            let frame = positionedFrame ?? capturedFrame
+            let scale = positionedFrame == nil ? CGFloat(capture.filter.pointPixelScale) : nativeScale
             let pixelsPerPoint = scale.isFinite && scale > 0 ? scale : frame.pixelsPerPoint
             let pictureFrame = frame.windowPictureFrame
                 ?? WallpaperCrop.pictureFrame(of: frame.image, window: frame.frame, pixelsPerPoint: pixelsPerPoint)
+            if target.ownerName.lowercased().contains("chrome") || target.fillsDisplay(in: layout) {
+                let display = layout.display(id: frame.displayID)
+                let isPrimary = frame.displayID == self.layout.primary?.id
+                let kind = target.ownerName.lowercased().contains("chrome") ? "chrome" : "fullscreen-other"
+                Log.capture.info(
+                    "Window snapshot geometry kind=\(kind, privacy: .public) primary=\(isPrimary, privacy: .public) display=\(NSStringFromRect(display?.frame ?? .zero), privacy: .public) target=\(NSStringFromRect(target.frame), privacy: .public) shareable=\(NSStringFromRect(window.frame), privacy: .public) filter=\(NSStringFromRect(capture.filter.contentRect), privacy: .public) source=\(NSStringFromRect(capture.sourceRect ?? .zero), privacy: .public) capture=\(NSStringFromRect(frame.frame), privacy: .public) picture=\(NSStringFromRect(pictureFrame), privacy: .public) pixels=\(frame.image.width)x\(frame.image.height, privacy: .public) scale=\(pixelsPerPoint, privacy: .public)"
+                )
+            }
             return WindowSnapshot(
                 sessionID: sessionID, target: target, frame: frame, pictureFrame: pictureFrame,
                 pixelsPerPoint: pixelsPerPoint, capturedAt: capturedAt
@@ -282,7 +295,7 @@ public final class ScreenCapturer {
         let size = CGSize(width: sourceRect.width * scale, height: sourceRect.height * scale)
         let reduction = min(1, 1120 / max(1, size.width, size.height))
         let previewSize = CGSize(width: max(1, (size.width * reduction).rounded()), height: max(1, (size.height * reduction).rounded()))
-        return try await Self.windowPicture(window, capture: capture, shadow: false, showsCursor: false, size: previewSize).image
+        return try await Self.windowPicture(window, capture: capture, shadow: false, showsCursor: false, size: previewSize).picture.image
     }
 
     /// Captures a whole display at its framebuffer resolution. `includingOwnWindows` is for rendering
@@ -361,29 +374,87 @@ public final class ScreenCapturer {
             throw CaptureError.windowNotFound(target.id)
         }
         let capture = Self.windowCaptureFilter(for: window, in: current)
-        return try await Self.captureNativeWindow(
+        let (frame, scale) = try await Self.captureNativeWindow(
             window, target: target, capture: capture, shadow: shadow, layout: layout, showsCursor: showsCursor
         )
+        return Self.positionedChromeFullscreenPicture(
+            frame, window: window, layout: layout, scale: scale, windows: current.windows
+        ) ?? frame
     }
 
     private static func captureNativeWindow(
         _ window: SCWindow, target: WindowTarget, capture: WindowCaptureFilter, shadow: Bool, layout: DisplayLayout, showsCursor: Bool,
         currentBounds: CGRect? = nil
-    ) async throws -> CapturedFrame {
-        let picture = try await windowPicture(window, capture: capture, shadow: shadow, showsCursor: showsCursor)
+    ) async throws -> (frame: CapturedFrame, scale: CGFloat) {
+        let (picture, scale) = try await windowPicture(window, capture: capture, shadow: shadow, showsCursor: showsCursor)
         let liveFrame = Self.liveWindowFrame(scWindowFrame: currentBounds ?? window.frame, fallback: target.frame, layout: layout)
         let liveTarget = WindowTarget(id: target.id, frame: liveFrame, ownerName: target.ownerName, title: target.title, pid: target.pid)
         let displayID = liveTarget.display(in: layout)?.id ?? 0
-        return CapturedFrame(image: picture.image, hdrImage: nil, displayID: displayID, frame: liveFrame,
-                             windowPictureFrame: picture.frame(around: liveFrame))
+        let frame = CapturedFrame(image: picture.image, hdrImage: nil, displayID: displayID, frame: liveFrame,
+                                  windowPictureFrame: picture.frame(around: liveFrame))
+        return (frame, scale)
+    }
+
+    private static func positionedChromeFullscreenPicture(
+        _ frame: CapturedFrame, window: SCWindow, layout: DisplayLayout, scale: CGFloat, windows: [SCWindow]
+    ) -> CapturedFrame? {
+        guard window.isOnScreen,
+              let app = window.owningApplication, app.bundleIdentifier == "com.google.Chrome",
+              let display = layout.display(id: frame.displayID),
+              let picture = chromeFullscreenPictureFrame(
+                window: frame.frame, display: display.frame,
+                pixelSize: CGSize(width: frame.image.width, height: frame.image.height), scale: scale,
+                toolbarFrames: {
+                    windows.compactMap { candidate in
+                        guard candidate.windowID != window.windowID, candidate.isOnScreen,
+                              candidate.owningApplication?.processID == app.processID else { return nil }
+                        return layout.flipped(candidate.frame)
+                    }
+                }
+              ) else { return nil }
+        return CapturedFrame(image: frame.image, hdrImage: frame.hdrImage, displayID: frame.displayID,
+                             frame: frame.frame, windowPictureFrame: picture)
+    }
+
+    nonisolated static func chromeFullscreenPictureFrame(
+        window: CGRect, display: CGRect, pixelSize: CGSize, scale: CGFloat, toolbarFrames: () -> [CGRect]
+    ) -> CGRect? {
+        guard scale.isFinite, scale > 0 else { return nil }
+        let tolerance = 1 / scale
+        let picture = CGRect(origin: window.origin,
+                             size: CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale))
+        let relatedFrames = toolbarFrames()
+        if abs(window.width - display.width) <= tolerance,
+           abs(window.minX - display.minX) <= tolerance, abs(window.maxY - display.maxY) <= tolerance,
+           window.height < display.height * 0.25,
+           abs(picture.width - display.width) <= tolerance, abs(picture.height - display.height) <= tolerance,
+           relatedFrames.contains(where: { page in
+               abs(page.minX - display.minX) <= tolerance && abs(page.maxX - display.maxX) <= tolerance
+                   && abs(page.minY - display.minY) <= tolerance && abs(page.maxY - window.minY) <= tolerance
+                   && page.height >= display.height * 0.75
+           }) {
+            return display
+        }
+        guard window.height >= display.height * 0.75,
+              abs(window.minX - display.minX) <= tolerance, abs(window.maxX - display.maxX) <= tolerance,
+              abs(window.minY - display.minY) <= tolerance, abs(picture.width - window.width) <= tolerance,
+              picture.height > window.height + tolerance, picture.maxY <= display.maxY + tolerance
+        else { return nil }
+        // Chrome exposes its fullscreen tabs as a separate surface. The native bitmap
+        // grows above the page when ScreenCaptureKit includes that surface.
+        guard relatedFrames.contains(where: { toolbar in
+            abs(toolbar.minX - window.minX) <= tolerance && abs(toolbar.maxX - window.maxX) <= tolerance
+                && abs(toolbar.minY - window.maxY) <= tolerance && abs(toolbar.maxY - picture.maxY) <= tolerance
+        }) else { return nil }
+        return picture
     }
 
     private static func windowPicture(
         _ window: SCWindow, capture: WindowCaptureFilter, shadow: Bool, showsCursor: Bool, size: CGSize? = nil
-    ) async throws -> WindowPicture {
+    ) async throws -> (picture: WindowPicture, scale: CGFloat) {
         guard capture.sourceRect != nil else {
             let image = try await capture.shot(shadow: shadow, showsCursor: showsCursor, size: size)
-            return WindowPicture(image: image)
+            return (WindowPicture(image: image), CGFloat(capture.filter.pointPixelScale))
         }
 
         let isolated = WindowCaptureFilter.independent(window)
@@ -395,8 +466,9 @@ public final class ScreenCapturer {
         guard let display, let matte = shadow ? extra : native,
               let scene = WindowCaptureScene.read(windowID: window.windowID, expectedPID: window.owningApplication?.processID),
               scene.isOnScreen, scene.frame == window.frame
-        else { return WindowPicture(image: native) }
-        return await WindowPicture.render(base: native, matte: matte, backdrop: display, shadow: shadow)
+        else { return (WindowPicture(image: native), CGFloat(isolated.filter.pointPixelScale)) }
+        let picture = await WindowPicture.render(base: native, matte: matte, backdrop: display, shadow: shadow)
+        return (picture, CGFloat(isolated.filter.pointPixelScale))
     }
 
     static func configureWindowScreenshotShadows(
