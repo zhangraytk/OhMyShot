@@ -68,6 +68,7 @@ final class WindowPointerHitTester {
     private let cachedSnapshot: (WindowTarget) -> WindowSnapshot?
     private let didResolve: () -> Void
     private var masks: [Key: (alpha: WindowAlphaMask, frame: CGRect)] = [:]
+    private var measuredChromeFrames: [Key: CGRect] = [:]
     private var unavailable: Set<Key> = []
     private var remainingBytes = 32 * 1024 * 1024
     private var pending: Task<Void, Never>?
@@ -82,8 +83,16 @@ final class WindowPointerHitTester {
         self.didResolve = didResolve
     }
 
+    func measuredChromeSelectionFrame(for target: WindowTarget) -> CGRect? {
+        if let frame = measuredChromeFrames[Key(target)] { return frame }
+        guard let snapshot = cachedSnapshot(target) ?? store.peek(target),
+              snapshot.hasMeasuredChromeToolbar,
+              Self.canMap(snapshot, onto: target, in: layout) else { return nil }
+        return snapshot.selectionFrame(in: layout)
+    }
+
     func hits(_ target: WindowTarget, at point: CGPoint) -> Bool {
-        let cached = cachedSnapshot(target)
+        let cached = cachedSnapshot(target) ?? store.peek(target)
         let measuredFrame = cached.flatMap { snapshot in
             Self.canMap(snapshot, onto: target, in: layout) && snapshot.hasMeasuredChromeToolbar
                 ? snapshot.selectionFrame(in: layout) : nil
@@ -99,6 +108,10 @@ final class WindowPointerHitTester {
                     snapshot = cached
                 } else {
                     snapshot = try? await store.snapshot(for: target, priority: .prefetch)
+                }
+                if let snapshot, snapshot.hasMeasuredChromeToolbar,
+                   Self.canMap(snapshot, onto: target, in: layout) {
+                    self?.measuredChromeFrames[key] = snapshot.selectionFrame(in: layout)
                 }
                 let isChrome = target.ownerName.lowercased().contains("chrome")
                 if let snapshot, isChrome || target.fillsDisplay(in: layout) {

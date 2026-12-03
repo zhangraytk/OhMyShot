@@ -1260,9 +1260,13 @@ public final class OverlayController {
     }
 
     private func resolvedWindowTarget(_ target: WindowTarget) -> WindowTarget {
-        if let snapshot = pregrabbedWindow(for: target), snapshot.hasMeasuredChromeToolbar {
+        let cachedSnapshot = pregrabbedWindow(for: target) ?? snapshotStore?.peek(target)
+        let chromeSelectionFrame = cachedSnapshot.flatMap { snapshot in
+            snapshot.hasMeasuredChromeToolbar ? snapshot.selectionFrame(in: currentLayout) : nil
+        } ?? pointerHitTester?.measuredChromeSelectionFrame(for: target)
+        if let chromeSelectionFrame {
             var expanded = WindowTarget(
-                id: target.id, frame: snapshot.selectionFrame(in: currentLayout), ownerName: target.ownerName,
+                id: target.id, frame: chromeSelectionFrame, ownerName: target.ownerName,
                 title: target.title, pid: target.pid
             )
             expanded.isPopupMenu = target.isPopupMenu
@@ -3175,7 +3179,12 @@ extension OverlayController: OverlayViewDelegate {
     }
 
     private func refreshPointerHit() {
-        guard isActive, hasInput, drag == nil, windowPicker == nil, !pointerSelectionWasCycled else { return }
+        guard isActive else { return }
+        windows = windows.map(resolvedWindowTarget)
+        for entry in entries.values where entry.view.mode == .window {
+            entry.view.updateWindows(windows)
+        }
+        guard hasInput, drag == nil, windowPicker == nil, !pointerSelectionWasCycled else { return }
         hoverWindows = hoverWindows.map(resolvedWindowTarget)
         let point = pointer ?? NSEvent.mouseLocation
         for entry in entries.values where entry.view.mode == .window {

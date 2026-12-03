@@ -398,6 +398,11 @@ final class OverlayView: NSView {
         }
     }
 
+    func updateWindows(_ windows: [WindowTarget]) {
+        self.windows = windows
+        updatePointer(pointer)
+    }
+
     /// Updates the color format shown in the magnifier reading (Tab in Pick Color mode).
     func setColorFormat(_ format: ColorFormat) {
         guard colorFormat != format else { return }

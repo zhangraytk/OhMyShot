@@ -207,6 +207,7 @@ struct WindowPointerHitTesterTests {
         var iterator = updates.makeAsyncIterator()
         _ = await iterator.next()
         #expect(tester.hits(target, at: titlebarPoint))
+        #expect(tester.measuredChromeSelectionFrame(for: target) == registeredFrame)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OMS_TEST_CODEX_OVERLAY"] == "1"))
