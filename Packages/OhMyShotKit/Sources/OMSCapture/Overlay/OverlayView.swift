@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import OMSCore
 import OMSDesign
+import os
 import QuartzCore
 
 /// The capture overlay on one display: a lightly dimmed screen, the selection with its size, a small
@@ -296,6 +297,15 @@ final class OverlayView: NSView {
         windowPreviews = visible
         windowPreviewOcclusion = occlusion
         windowPreviewBlurred = blurred
+        let fullscreenSnapshots = visible.filter { $0.target.fillsDisplay(in: displayLayout) }
+        if !fullscreenSnapshots.isEmpty {
+            let fullscreenIDs = Set(fullscreenSnapshots.map(\.target.id))
+            let occludedCount = fullscreenIDs.filter { !(occlusion[$0] ?? []).isEmpty }.count
+            let blurredCount = fullscreenIDs.filter { blurred[$0] != nil }.count
+            Log.capture.notice(
+                "Capture-flow sample preview display=\(self.display.id, privacy: .public) fullscreenSnapshots=\(fullscreenSnapshots.count, privacy: .public) occluded=\(occludedCount, privacy: .public) blurred=\(blurredCount, privacy: .public) blurOpacity=0.45"
+            )
+        }
         withoutAnimation {
             windowPreviewLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
             for snapshot in visible {

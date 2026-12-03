@@ -520,6 +520,14 @@ public final class OverlayController {
             from: layout.displays, prioritizing: firstDisplay,
             includesOtherDisplays: purpose != .text || freezesScreen
         )
+        if presentsPanels {
+            let displaySummary = layout.displays.map { display in
+                "id=\(display.id) frame=\(NSStringFromRect(display.frame)) pixels=\(display.pixelSize) scale=\(display.pixelsPerPoint)"
+            }.joined(separator: "; ")
+            Log.capture.notice(
+                "Capture-flow sample begin session=\(session, privacy: .public) mode=\(String(describing: mode), privacy: .public) purpose=\(String(describing: purpose), privacy: .public) frozen=\(holdsStill, privacy: .public) allInOne=\(self.isAllInOne, privacy: .public) pointerDisplay=\(pointerDisplay?.id ?? 0, privacy: .public) orderedDisplays=\(ordered.map { String($0.id) }.joined(separator: ","), privacy: .public) layout=\(displaySummary, privacy: .public)"
+            )
+        }
         let requestedOwnWindowID = captureOwnWindowID
         let transientWindows = snapshotLiveTransientWindows(layout: layout, mode: mode, holdsStill: holdsStill)
         let capturesTransients = Self.shouldCaptureLiveTransientContent(
@@ -1804,7 +1812,7 @@ public final class OverlayController {
             guard !shouldSkipFrame(index: index, displayID: display.id) else { continue }
             if let frame = await captureFrameForLoading(
                 display, index: index, earlyCaptures: earlyCaptures, showsCursor: showsCursor,
-                includingOwnWindowID: includingOwnWindowID
+                includingOwnWindowID: includingOwnWindowID, session: session
             ) {
                 guard presentLoadedFrameIfCurrent(
                     frame, on: display, index: index, focusIndex: focusIndex, session: session,
@@ -1850,9 +1858,13 @@ public final class OverlayController {
 
     private func captureFrameForLoading(
         _ display: DisplayInfo, index: Int, earlyCaptures: [CGDirectDisplayID: Task<CapturedFrame, Error>],
-        showsCursor: Bool, includingOwnWindowID: CGWindowID?
+        showsCursor: Bool, includingOwnWindowID: CGWindowID?, session: Int
     ) async -> CapturedFrame? {
         let capturing = index == 0 ? LatencyProbe("overlay.capture") : nil
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        Log.capture.notice(
+            "Capture-flow sample frame-request session=\(session, privacy: .public) display=\(display.id, privacy: .public) order=\(index, privacy: .public) early=\(earlyCaptures[display.id] != nil, privacy: .public) frozen=\(self.holdsStill, privacy: .public) cursor=\(showsCursor, privacy: .public)"
+        )
         do {
             let frame: CapturedFrame
             if let early = earlyCaptures[display.id] {
@@ -1863,9 +1875,13 @@ public final class OverlayController {
                 )
             }
             capturing?.end()
+            let elapsedMilliseconds = (ProcessInfo.processInfo.systemUptime - startedAt) * 1_000
+            Log.capture.notice(
+                "Capture-flow sample frame-ready session=\(session, privacy: .public) display=\(display.id, privacy: .public) frame=\(NSStringFromRect(frame.frame), privacy: .public) pixels=\(frame.image.width)x\(frame.image.height, privacy: .public) scale=\(frame.pixelsPerPoint, privacy: .public) elapsedMs=\(elapsedMilliseconds, format: .fixed(precision: 1), privacy: .public)"
+            )
             return frame
         } catch {
-            Log.capture.error("Overlay frame for display \(display.id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            Log.capture.error("Capture-flow sample frame-failed session=\(session, privacy: .public) display=\(display.id, privacy: .public) error=\(Log.kind(of: error), privacy: .public)")
             return nil
         }
     }
@@ -1965,10 +1981,9 @@ public final class OverlayController {
         frameLeases[display.id] = ActiveResources.shared.acquire(.frameBuffer)
         displayFrameArrived = true
         if presentsPanels {
-            let mode = entries[display.id]?.view.mode
             let isPrimary = display.id == currentLayout.primary?.id
             Log.capture.info(
-                "Overlay session \(self.session, privacy: .public) first frame primary=\(isPrimary, privacy: .public) mode=\(String(describing: mode), privacy: .public) display=\(NSStringFromRect(display.frame), privacy: .public) capture=\(NSStringFromRect(frame.frame), privacy: .public) pixels=\(frame.image.width)x\(frame.image.height, privacy: .public) scale=\(frame.pixelsPerPoint, privacy: .public)"
+                "Capture-flow sample frame-presented session=\(self.session, privacy: .public) primary=\(isPrimary, privacy: .public) display=\(NSStringFromRect(display.frame), privacy: .public) capture=\(NSStringFromRect(frame.frame), privacy: .public) pixels=\(frame.image.width)x\(frame.image.height, privacy: .public) scale=\(frame.pixelsPerPoint, privacy: .public)"
             )
         }
     }
@@ -2258,6 +2273,35 @@ public final class OverlayController {
 
     func end(_ outcome: Outcome, scrollingWindowID: CGWindowID? = nil) {
         guard isActive else { return }
+        if presentsPanels {
+            let summary: String
+            switch outcome {
+            case .region(let rect, let display, _, let frozen):
+                summary = "region display=\(display.id) rect=\(NSStringFromRect(rect)) source=\(frozen == nil ? "live" : "frozen")"
+            case .window(let target, _):
+                let center = CGPoint(x: target.frame.midX, y: target.frame.midY)
+                summary = "window display=\(currentLayout.display(at: center)?.id ?? 0) frame=\(NSStringFromRect(target.frame))"
+            case .windows(let targets, _):
+                summary = "windows count=\(targets.count)"
+            case .allInOne(_, let rect, let display, let frozen):
+                summary = "all-in-one display=\(display.id) rect=\(NSStringFromRect(rect)) source=\(frozen == nil ? "live" : "frozen")"
+            case .allInOneWindows(_, let targets, let rect, let display, let frozen):
+                summary = "all-in-one-windows display=\(display.id) count=\(targets.count) rect=\(NSStringFromRect(rect)) source=\(frozen == nil ? "live" : "frozen")"
+            case .allInOneWindowSnapshots(let snapshots, _, _, let display, _, _):
+                summary = "all-in-one-window-snapshots display=\(display?.id ?? 0) count=\(snapshots.count)"
+            case .scroll(let rect, let display, _):
+                summary = "scroll display=\(display.id) rect=\(NSStringFromRect(rect))"
+            case .record:
+                summary = "record"
+            case .color:
+                summary = "color"
+            case .annotated:
+                summary = "annotated"
+            case .cancelled:
+                summary = "cancelled"
+            }
+            Log.capture.notice("Capture-flow sample selection session=\(self.session, privacy: .public) outcome=\(summary, privacy: .public)")
+        }
         closeSessionResources()
         clearOverlayStateForEnd()
         dismissPanelsForEnd()

@@ -102,6 +102,9 @@ extension CaptureCoordinator {
         background: CaptureBackground = .automatic, pixelsPerPoint: CGFloat? = nil, followUp: CaptureFollowUp = .none
     ) async -> HistoryItem? {
         guard !Task.isCancelled else { followUp.finish(nil); return nil }
+        Log.capture.notice(
+            "Capture-flow sample output display=\(frame.displayID, privacy: .public) frame=\(NSStringFromRect(frame.frame), privacy: .public) pixels=\(frame.image.width)x\(frame.image.height, privacy: .public) hdr=\(frame.hdrImage != nil, privacy: .public)"
+        )
         let plan = CaptureDeliveryPlan.resolve(
             .init(followUp: followUp, copiesToClipboard: copiesToClipboard, copy: copy, savesCopy: savesCopy, showsCard: showsCard),
             settings: settings,
