@@ -71,6 +71,15 @@ struct AllInOneWindowHoverTests {
         #expect(OverlayController.toggledWindow(Self.back, in: both) == [Self.front])
     }
 
+    @Test func togglingAWindowWithUpdatedGeometryStillRemovesTheOriginalSelection() {
+        let original = WindowTarget(id: 91, frame: CGRect(x: 10, y: 20, width: 300, height: 200), ownerName: "Chrome", title: "Page", pid: 42)
+        let adjusted = WindowTarget(id: 91, frame: CGRect(x: 10, y: 0, width: 300, height: 220), ownerName: "Chrome", title: "Page", pid: 42)
+
+        let selected = OverlayController.toggledWindow(original, in: [])
+
+        #expect(OverlayController.toggledWindow(adjusted, in: selected).isEmpty)
+    }
+
     @Test func windowHoverOutlineUsesContinuousRoundedCorners() {
         let rect = CGRect(x: 20, y: 30, width: 200, height: 140)
         let path = OverlayView.roundedWindowPath([rect])

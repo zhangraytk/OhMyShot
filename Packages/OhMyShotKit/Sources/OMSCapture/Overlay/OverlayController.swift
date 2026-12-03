@@ -1280,6 +1280,7 @@ public final class OverlayController {
                 id: target.id, frame: chromeSelectionFrame, ownerName: target.ownerName,
                 title: target.title, pid: target.pid
             )
+            expanded.catalogFrame = target.liveCatalogFrame
             expanded.isPopupMenu = target.isPopupMenu
             expanded.hasPaddedPopupBounds = target.hasPaddedPopupBounds
             expanded.isFocusSensitive = target.isFocusSensitive
@@ -1290,6 +1291,7 @@ public final class OverlayController {
               snapshot.frame.frame != snapshot.target.frame else { return target }
         var tight = WindowTarget(id: target.id, frame: snapshot.frame.frame, ownerName: target.ownerName,
                                  title: target.title, pid: target.pid)
+        tight.catalogFrame = target.liveCatalogFrame
         tight.isPopupMenu = target.isPopupMenu
         tight.hasPaddedPopupBounds = target.hasPaddedPopupBounds
         tight.isFocusSensitive = target.isFocusSensitive
@@ -2508,7 +2510,7 @@ extension OverlayController {
     private func renderWindowPreviews(hovering target: WindowTarget?) {
         guard allInOneSetup == nil else { return }
         var selected = allInOneSelectedWindows
-        if let target, !selected.contains(target) { selected.append(target) }
+        if let target, !selected.contains(where: { $0.hasSameIdentity(as: target) }) { selected.append(target) }
         let targets = selected.count > 1 ? orderedForComposition(selected) : selected
         let catalog = hoverWindows.isEmpty ? windows : hoverWindows
         let snapshots = targets.compactMap { snapshotStore?.cached($0) ?? pregrabbedWindow(for: $0) }
@@ -2711,9 +2713,9 @@ extension OverlayController {
         }
         let frames = snapshots.map { $0.selectionFrame(in: layout) }
         let outputPixelSize = WindowSnapshot.capturePixelSize(snapshots, in: layout)
-        let selectionOrder = Dictionary(
-            uniqueKeysWithValues: allInOneCaptureWindows.enumerated().map { ($1.id, $0) }
-        )
+        let selectionOrder = allInOneCaptureWindows.enumerated().reduce(into: [CGWindowID: Int]()) { order, entry in
+            order[entry.element.id] = min(order[entry.element.id] ?? entry.offset, entry.offset)
+        }
         allInOneCaptureWindows = snapshots.enumerated().map { index, snapshot in
             let original = snapshot.target
             var target = WindowTarget(
@@ -3258,8 +3260,12 @@ extension OverlayController: OverlayViewDelegate {
     private func refreshPointerHit() {
         guard isActive else { return }
         windows = windows.map(resolvedWindowTarget)
+        allInOneSelectedWindows = allInOneSelectedWindows.map { selected in
+            windows.first(where: { $0.hasSameIdentity(as: selected) }) ?? selected
+        }
         for entry in entries.values where entry.view.mode == .window {
-            entry.view.updateWindows(windows)
+            entry.view.updateWindows(windows, preservingHoveredWindow: pointerSelectionWasCycled)
+            entry.view.setSelectedWindows(allInOneSelectedWindows)
         }
         guard hasInput, drag == nil, windowPicker == nil, !pointerSelectionWasCycled else { return }
         hoverWindows = hoverWindows.map(resolvedWindowTarget)

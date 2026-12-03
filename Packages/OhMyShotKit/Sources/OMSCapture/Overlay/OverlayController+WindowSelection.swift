@@ -22,7 +22,7 @@ extension OverlayController {
     }
 
     static func toggledWindow(_ target: WindowTarget, in selected: [WindowTarget]) -> [WindowTarget] {
-        if let index = selected.firstIndex(of: target) {
+        if let index = selected.firstIndex(where: { $0.hasSameIdentity(as: target) }) {
             var selected = selected
             selected.remove(at: index)
             return selected
@@ -38,7 +38,8 @@ extension OverlayController {
                target.isFocusSensitive, pregrabbedWindow(for: target) != nil { return true }
             return visible.contains { current in
                 guard current.id == target.id, target.pid == nil || current.pid == target.pid else { return false }
-                return current.frame == target.frame || (target.isOnScreenPopup && current.frame.insetBy(dx: -1, dy: -1).contains(target.frame))
+                let catalogFrame = target.liveCatalogFrame
+                return current.frame == catalogFrame || (target.isOnScreenPopup && current.frame.insetBy(dx: -1, dy: -1).contains(catalogFrame))
             }
         }) else {
             previousApp = nil

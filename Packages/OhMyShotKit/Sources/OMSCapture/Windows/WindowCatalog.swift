@@ -10,6 +10,8 @@ nonisolated public struct WindowTarget: Equatable, Sendable {
     public let frame: CGRect
     public let ownerName: String
     public let title: String?
+    /// Original catalog geometry when `frame` has been adjusted for display or selection.
+    var catalogFrame: CGRect?
     /// The process that owns the window, which window mode asks for the parts of it (`ElementChain`); nil when not
     /// known.
     public let pid: pid_t?
@@ -28,6 +30,12 @@ nonisolated public struct WindowTarget: Equatable, Sendable {
         self.ownerName = ownerName
         self.title = title
         self.pid = pid
+    }
+
+    var liveCatalogFrame: CGRect { catalogFrame ?? frame }
+
+    func hasSameIdentity(as other: WindowTarget) -> Bool {
+        id == other.id && pid == other.pid
     }
 
     public static func == (lhs: WindowTarget, rhs: WindowTarget) -> Bool {

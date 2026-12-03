@@ -11204,40 +11204,6 @@
         }
       }
     },
-    "The window couldn’t be captured. Try again." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se ha podido capturar la ventana. Inténtalo de nuevo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Impossible de capturer la fenêtre. Réessayez."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ウインドウを取り込めませんでした。再試行してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法截取该窗口，请重试。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法擷取該視窗，請再試一次。"
-          }
-        }
-      }
-    },
     "This custom capture shortcut no longer exists. Choose another one in Shortcuts." : {
       "localizations" : {
         "es" : {

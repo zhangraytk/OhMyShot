@@ -776,4 +776,18 @@ struct OverlayKeyTests {
         #expect(recorder.heard == ["windows [10, 20]"])
         #expect(recorder.lastWindowModifiers?.contains(.option) == true)
     }
+
+    @Test func refreshedWindowsKeepTheKeyboardCycledTargetSelected() {
+        let front = WindowTarget(id: 10, frame: CGRect(x: 100, y: 100, width: 400, height: 300), ownerName: "Front", title: nil)
+        let back = WindowTarget(id: 20, frame: CGRect(x: 150, y: 120, width: 400, height: 300), ownerName: "Back", title: nil)
+        let expandedBack = WindowTarget(id: 20, frame: back.frame.insetBy(dx: -20, dy: -20), ownerName: "Back", title: nil)
+        let view = OverlayView(display: Self.display)
+        view.reset(pointer: CGPoint(x: 200, y: 200), mode: .window, windows: [front, back], showsToolbar: false)
+        view.cycleWindow()
+        #expect(view.hoveredWindow == back)
+
+        view.updateWindows([front, expandedBack], preservingHoveredWindow: true)
+
+        #expect(view.hoveredWindow == expandedBack)
+    }
 }

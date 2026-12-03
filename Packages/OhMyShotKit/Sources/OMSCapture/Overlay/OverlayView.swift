@@ -409,8 +409,14 @@ final class OverlayView: NSView {
         }
     }
 
-    func updateWindows(_ windows: [WindowTarget]) {
+    func updateWindows(_ windows: [WindowTarget], preservingHoveredWindow: Bool = false) {
         self.windows = windows
+        if preservingHoveredWindow, let hoveredWindow,
+           let refreshed = windows.first(where: { $0.hasSameIdentity(as: hoveredWindow) }) {
+            self.hoveredWindow = refreshed
+            updateSelectionLayers()
+            return
+        }
         updatePointer(pointer)
     }
 

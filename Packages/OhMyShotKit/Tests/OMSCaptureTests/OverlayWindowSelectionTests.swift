@@ -7,6 +7,21 @@ import Testing
 #if DEBUG
 @MainActor
 struct OverlayWindowSelectionTests: OverlayControllerTestSupport {
+    @Test func adjustedChromeSelectionFrameValidatesAgainstItsCatalogFrame() throws {
+        let controller = try makeController()
+        defer { controller.cancel() }
+        controller.freezesScreen = false
+        controller.begin(options: .init(allInOne: .init())) { _ in }
+
+        let catalogFrame = Self.displayA.frame.insetBy(dx: 100, dy: 100)
+        let expandedFrame = catalogFrame.insetBy(dx: 0, dy: 22)
+        var selected = WindowTarget(id: 82, frame: expandedFrame, ownerName: "Google Chrome", title: "Page", pid: 123)
+        selected.catalogFrame = catalogFrame
+        controller.injectHoverWindows([WindowTarget(id: 82, frame: catalogFrame, ownerName: "Google Chrome", title: "Page", pid: 123)])
+
+        #expect(controller.validateLiveTargets([selected]))
+    }
+
     @Test(arguments: ["o", "s"], [false, true])
     func textAndScrollingConfirmAnOnScreenWindow(character: String, clicksChip: Bool) throws {
         let controller = try makeController()
