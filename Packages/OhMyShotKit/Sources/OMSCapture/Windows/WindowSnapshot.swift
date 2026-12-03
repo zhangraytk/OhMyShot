@@ -29,11 +29,21 @@ nonisolated public struct WindowSnapshot: Sendable {
     // A full-screen window is selected at its display bounds. Its live geometry can change as
     // the system's top bar appears during a capture, while the selection scene still uses the catalog frame.
     func selectionFrame(in layout: DisplayLayout) -> CGRect {
+        if hasMeasuredChromeToolbar {
+            return selectionPictureFrame(in: layout)
+        }
         let initial = target.frame
         let live = frame.frame
         guard abs(initial.width - live.width) <= 1, abs(initial.height - live.height) <= 64,
               abs(initial.minX - live.minX) <= 1, abs(initial.maxY - live.maxY) <= 64 else { return live }
         return target.fillsDisplay(in: layout) ? initial : live
+    }
+
+    var hasMeasuredChromeToolbar: Bool {
+        guard target.ownerName.lowercased().contains("chrome"), frame.windowPictureFrame == pictureFrame,
+              pictureFrame.origin == frame.frame.origin,
+              pictureFrame.width > 0, pictureFrame.height > frame.frame.height else { return false }
+        return abs(pictureFrame.width - frame.frame.width) <= 1
     }
 
     public func selectionPictureFrame(in layout: DisplayLayout) -> CGRect {

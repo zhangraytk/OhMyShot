@@ -1260,6 +1260,17 @@ public final class OverlayController {
     }
 
     private func resolvedWindowTarget(_ target: WindowTarget) -> WindowTarget {
+        if let snapshot = pregrabbedWindow(for: target), snapshot.hasMeasuredChromeToolbar {
+            var expanded = WindowTarget(
+                id: target.id, frame: snapshot.selectionFrame(in: currentLayout), ownerName: target.ownerName,
+                title: target.title, pid: target.pid
+            )
+            expanded.isPopupMenu = target.isPopupMenu
+            expanded.hasPaddedPopupBounds = target.hasPaddedPopupBounds
+            expanded.isFocusSensitive = target.isFocusSensitive
+            expanded.isElevatedDisplayCovering = target.isElevatedDisplayCovering
+            return expanded
+        }
         guard target.hasPaddedPopupBounds, let snapshot = pregrabbedWindow(for: target),
               snapshot.frame.frame != snapshot.target.frame else { return target }
         var tight = WindowTarget(id: target.id, frame: snapshot.frame.frame, ownerName: target.ownerName,
@@ -2622,10 +2633,10 @@ extension OverlayController {
         let selectionOrder = Dictionary(
             uniqueKeysWithValues: allInOneCaptureWindows.enumerated().map { ($1.id, $0) }
         )
-        allInOneCaptureWindows = snapshots.map { snapshot in
+        allInOneCaptureWindows = snapshots.enumerated().map { index, snapshot in
             let original = snapshot.target
             var target = WindowTarget(
-                id: original.id, frame: snapshot.frame.frame, ownerName: original.ownerName,
+                id: original.id, frame: frames[index], ownerName: original.ownerName,
                 title: original.title, pid: original.pid
             )
             target.isPopupMenu = original.isPopupMenu
@@ -3165,6 +3176,7 @@ extension OverlayController: OverlayViewDelegate {
 
     private func refreshPointerHit() {
         guard isActive, hasInput, drag == nil, windowPicker == nil, !pointerSelectionWasCycled else { return }
+        hoverWindows = hoverWindows.map(resolvedWindowTarget)
         let point = pointer ?? NSEvent.mouseLocation
         for entry in entries.values where entry.view.mode == .window {
             entry.view.movePointer(to: point)

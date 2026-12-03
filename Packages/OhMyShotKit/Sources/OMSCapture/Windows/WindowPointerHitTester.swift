@@ -83,7 +83,13 @@ final class WindowPointerHitTester {
     }
 
     func hits(_ target: WindowTarget, at point: CGPoint) -> Bool {
-        guard target.frame.contains(point) else { return false }
+        let cached = cachedSnapshot(target)
+        let measuredFrame = cached.flatMap { snapshot in
+            Self.canMap(snapshot, onto: target, in: layout) && snapshot.hasMeasuredChromeToolbar
+                ? snapshot.selectionFrame(in: layout) : nil
+        }
+        guard target.frame.contains(point) || measuredFrame?.contains(point) == true
+                || Self.mayHaveChromeToolbar(at: point, for: target, in: layout) else { return false }
         let key = Key(target)
         if let mask = masks[key] { return mask.alpha.contains(point, in: mask.frame) }
         if pending == nil, remainingBytes > 0, !unavailable.contains(key) {
@@ -137,7 +143,21 @@ final class WindowPointerHitTester {
 
     private static func canMap(_ snapshot: WindowSnapshot, onto target: WindowTarget, in layout: DisplayLayout) -> Bool {
         let frame = snapshot.selectionFrame(in: layout)
-        return frame == target.frame || (target.hasPaddedPopupBounds && target.frame.contains(frame))
+        return frame == target.frame || (snapshot.hasMeasuredChromeToolbar && frame.contains(target.frame))
+            || (target.hasPaddedPopupBounds && target.frame.contains(frame))
+    }
+
+    private static func mayHaveChromeToolbar(at point: CGPoint, for target: WindowTarget, in layout: DisplayLayout) -> Bool {
+        guard target.ownerName.lowercased().contains("chrome") else { return false }
+        return layout.displays.contains(where: { display in
+            let frame = display.frame
+            let window = target.frame
+            let topGap = frame.maxY - window.maxY
+            return abs(window.minX - frame.minX) <= 1 && abs(window.width - frame.width) <= 1
+                && abs(window.minY - frame.minY) <= 1 && window.height >= frame.height * 0.75
+                && topGap > 0 && topGap <= 100 && point.x >= frame.minX && point.x <= frame.maxX
+                && point.y > window.maxY && point.y <= frame.maxY
+        })
     }
 
     func close() {

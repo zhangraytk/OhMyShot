@@ -176,6 +176,39 @@ struct WindowPointerHitTesterTests {
         #expect(!tester.hits(target, at: transparent))
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func measuredChromeToolbarExpandsSelectionAndRemainsHittable() async throws {
+        let displayBounds = CGRect(x: 2560, y: 106, width: 100, height: 100)
+        let display = DisplayInfo(id: 5, name: "Fullscreen", frame: displayBounds,
+                                  pixelSize: displayBounds.size, backingScale: 1, maximumPotentialEDR: 1)
+        let page = CGRect(x: 2560, y: 106, width: 100, height: 80)
+        let toolbar = CGRect(x: page.minX, y: page.maxY, width: page.width, height: 20)
+        let target = WindowTarget(id: 1, frame: page, ownerName: "Google Chrome", title: nil)
+        let pixels = image(width: 100, height: 100) { _, _ in 255 }
+        let registeredFrame = page.union(toolbar)
+        let captured = CapturedFrame(
+            image: pixels, hdrImage: nil, displayID: display.id, frame: page, windowPictureFrame: registeredFrame
+        )
+        let session = UUID()
+        let snapshot = WindowSnapshot(
+            sessionID: session, target: target, frame: captured,
+            pictureFrame: registeredFrame, pixelsPerPoint: 1, capturedAt: Date()
+        )
+        let layout = DisplayLayout(displays: [display])
+        #expect(snapshot.hasMeasuredChromeToolbar)
+        #expect(snapshot.selectionFrame(in: layout) == registeredFrame)
+        let store = WindowSnapshotStore(sessionID: session, scheduler: WindowSnapshotScheduler()) { _ in snapshot }
+        let (updates, resolved) = AsyncStream<Void>.makeStream()
+        defer { resolved.finish() }
+        let tester = WindowPointerHitTester(store: store, layout: layout) { resolved.yield(()) }
+        defer { tester.close() }
+        let titlebarPoint = CGPoint(x: toolbar.midX, y: toolbar.midY)
+        #expect(tester.hits(target, at: titlebarPoint))
+        var iterator = updates.makeAsyncIterator()
+        _ = await iterator.next()
+        #expect(tester.hits(target, at: titlebarPoint))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OMS_TEST_CODEX_OVERLAY"] == "1"))
     func liveCodexOverlayOnDesktop() async throws {
         #expect(CGPreflightScreenCaptureAccess())
