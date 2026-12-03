@@ -303,19 +303,28 @@ final class OverlayView: NSView {
             let fullscreenIDs = Set(fullscreenSnapshots.map(\.target.id))
             let occludedCount = fullscreenIDs.filter { !(occlusion[$0] ?? []).isEmpty }.count
             let blurredCount = fullscreenIDs.filter { blurred[$0] != nil }.count
+            let layers = visible.map { snapshot in
+                let imageID = String(describing: ObjectIdentifier(snapshot.frame.image))
+                let ranges = (occlusion[snapshot.target.id] ?? []).map(NSStringFromRect).joined(separator: ";")
+                let blurID = blurred[snapshot.target.id].map { String(describing: ObjectIdentifier($0)) } ?? "none"
+                return "window=\(snapshot.target.id),pid=\(snapshot.target.pid ?? 0),image=\(imageID),picture=\(NSStringFromRect(snapshot.selectionPictureFrame(in: displayLayout))),mask=[\(ranges)],blur=\(blurID)"
+            }.joined(separator: ";")
             Log.capture.notice(
-                "Capture-flow sample preview display=\(self.display.id, privacy: .public) fullscreenSnapshots=\(fullscreenSnapshots.count, privacy: .public) occluded=\(occludedCount, privacy: .public) blurred=\(blurredCount, privacy: .public) blurOpacity=0.45"
+                "Capture-flow sample preview display=\(self.display.id, privacy: .public) fullscreenSnapshots=\(fullscreenSnapshots.count, privacy: .public) occluded=\(occludedCount, privacy: .public) blurred=\(blurredCount, privacy: .public) blurOpacity=0.45 layers=[\(layers, privacy: .public)] oldLayerCount=\(self.windowPreviewLayer.sublayers?.count ?? 0, privacy: .public)"
             )
         }
         withoutAnimation {
+            let oldCount = windowPreviewLayer.sublayers?.count ?? 0
             windowPreviewLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
             for snapshot in visible {
                 let image = CALayer()
+                image.name = "window-preview-image-\(snapshot.target.id)"
                 image.contents = snapshot.frame.image
                 image.contentsScale = snapshot.pixelsPerPoint
                 image.contentsGravity = .resize
                 image.frame = local(snapshot.selectionPictureFrame(in: displayLayout))
                 let container = CALayer()
+                container.name = "window-preview-\(snapshot.target.id)"
                 container.frame = image.frame
                 image.frame = container.bounds
                 if let overlaps = occlusion[snapshot.target.id] {
@@ -334,6 +343,7 @@ final class OverlayView: NSView {
                         overlap.path = overlapPath
                         overlap.fillColor = CGColor(gray: 1, alpha: 1)
                         let softLayer = CALayer()
+                        softLayer.name = "window-preview-soft-focus-\(snapshot.target.id)"
                         softLayer.frame = container.bounds
                         softLayer.contents = softened
                         softLayer.contentsGravity = .resize
@@ -345,6 +355,15 @@ final class OverlayView: NSView {
                 container.addSublayer(image)
                 windowPreviewLayer.addSublayer(container)
             }
+            let actualLayers = (windowPreviewLayer.sublayers ?? []).map { layer in
+                let children = (layer.sublayers ?? []).map { child in
+                    "\(child.name ?? "unnamed"):contents=\(child.contents != nil),mask=\(child.mask != nil),opacity=\(child.opacity)"
+                }.joined(separator: ",")
+                return "\(layer.name ?? "unnamed"):frame=\(NSStringFromRect(layer.frame)),children=[\(children)]"
+            }.joined(separator: ";")
+            Log.capture.debug(
+                "Capture-flow preview layers display=\(self.display.id, privacy: .public) cleared=\(oldCount, privacy: .public) created=\(visible.count, privacy: .public) actual=[\(actualLayers, privacy: .public)]"
+            )
         }
     }
 
@@ -463,11 +482,15 @@ final class OverlayView: NSView {
             subview.removeFromSuperview()
         }
         withoutAnimation {
+            let oldPreviewCount = windowPreviewLayer.sublayers?.count ?? 0
             backdrop.contents = nil
             windowPreviews = []
             windowPreviewOcclusion = [:]
             windowPreviewBlurred = [:]
             windowPreviewLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
+            if oldPreviewCount > 0 {
+                Log.capture.debug("Capture-flow preview layers display=\(self.display.id, privacy: .public) action=clear count=\(oldPreviewCount, privacy: .public)")
+            }
             loupeImage.contents = nil
             hintPill.layer.isHidden = true
             lockedOutline.path = nil

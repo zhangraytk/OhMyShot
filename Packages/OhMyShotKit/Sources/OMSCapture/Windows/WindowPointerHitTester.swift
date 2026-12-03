@@ -38,6 +38,7 @@ nonisolated struct WindowAlphaMask: Sendable {
     }
 
     var byteCount: Int { pixels.count }
+    var hasVisiblePixels: Bool { pixels.contains { $0 != 0 } }
 
     func contains(_ point: CGPoint, in frame: CGRect) -> Bool {
         guard frame.contains(point) else { return false }

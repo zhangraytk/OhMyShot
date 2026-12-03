@@ -574,7 +574,7 @@ struct OverlayStartupTests: OverlayControllerTestSupport {
     }
 
     @Test(arguments: ["return", "o"])
-    func setupHandsOffTheConfirmedWindowSnapshotEvenWhenSourcePixelsChange(action: String) async throws {
+    func setupHandsOffTheConfirmedWindowSnapshotWhenFrontOccluderHasNoCachedSnapshot(action: String) async throws {
         let controller = try makeController()
         defer { controller.cancel() }
         controller.freezesScreen = true
@@ -606,11 +606,12 @@ struct OverlayStartupTests: OverlayControllerTestSupport {
         controller.injectHoverWindows([front, target])
         controller.overlayView(view, didMovePointerTo: point)
         #expect(view.highlightedWindow?.window == target)
-        for _ in 0..<120 where !view.debugBlurredWindowPreviewIDs.contains(target.id) {
+        for _ in 0..<120 where view.debugWindowPreviewCount == 0 {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(view.debugBlurredWindowPreviewIDs == [target.id])
-        #expect(view.debugWindowPreviewOcclusion[target.id] == [front.frame.intersection(frame.insetBy(dx: -24, dy: -24))])
+        #expect(view.debugBlurredWindowPreviewIDs.isEmpty)
+        #expect(view.debugWindowPreviewOcclusion[target.id] == nil)
+        #expect(view.debugWindowPreviewUses(original.image))
         controller.overlayView(view, didPressAt: point)
         controller.overlayView(view, didReleaseWith: [])
         let setup = try #require(controller.allInOneSetup)
