@@ -2511,12 +2511,25 @@ extension OverlayController {
         let renderedIDs = Set(snapshots.map(\.target.id))
         var occlusion: [CGWindowID: [CGRect]] = [:]
         var occlusionSources: [CGWindowID: [WindowTarget]] = [:]
+        var chromeToolbarCompanionIDs: [CGWindowID: Set<CGWindowID>] = [:]
         for snapshot in snapshots {
             guard let index = catalog.firstIndex(where: { $0.id == snapshot.target.id }) else { continue }
             let picture = snapshot.selectionPictureFrame(in: currentLayout)
+            let toolbarCompanions: Set<CGWindowID>
+            if snapshot.target.fillsDisplay(in: currentLayout) {
+                toolbarCompanions = ScreenCapturer.chromeFullscreenToolbarCompanionIDs(
+                    target: snapshot.target, captureFrame: snapshot.frame.frame, pictureFrame: picture,
+                    pixelsPerPoint: snapshot.pixelsPerPoint, hasMeasuredToolbar: snapshot.hasMeasuredChromeToolbar,
+                    candidates: catalog
+                )
+            } else {
+                toolbarCompanions = []
+            }
+            chromeToolbarCompanionIDs[snapshot.target.id] = toolbarCompanions
             let blockers = catalog[..<index].filter { front in
                 // Display-sized overlays may be transparent across almost all their bounds.
                 !front.isElevatedDisplayCovering && !renderedIDs.contains(front.id)
+                    && !toolbarCompanions.contains(front.id)
                     && !front.frame.intersection(picture).isEmpty
             }
             let overlaps = blockers.map { $0.frame.intersection(picture) }
@@ -2539,8 +2552,10 @@ extension OverlayController {
             let blockers = (occlusionSources[snapshot.target.id] ?? []).map { blocker in
                 "id=\(blocker.id),pid=\(blocker.pid ?? 0),samePID=\(blocker.pid == snapshot.target.pid),frame=\(NSStringFromRect(blocker.frame))"
             }.joined(separator: ";")
+            let toolbarCompanions = (chromeToolbarCompanionIDs[snapshot.target.id] ?? [])
+                .sorted().map(String.init).joined(separator: ",")
             Log.capture.notice(
-                "Capture-flow sample chrome-preview target=\(snapshot.target.id, privacy: .public) pid=\(snapshot.target.pid ?? 0, privacy: .public) targetFrame=\(NSStringFromRect(snapshot.target.frame), privacy: .public) captureFrame=\(NSStringFromRect(snapshot.frame.frame), privacy: .public) pictureFrame=\(NSStringFromRect(snapshot.selectionPictureFrame(in: self.currentLayout)), privacy: .public) measuredToolbar=\(snapshot.hasMeasuredChromeToolbar, privacy: .public) blockers=[\(blockers, privacy: .public)]"
+                "Capture-flow sample chrome-preview target=\(snapshot.target.id, privacy: .public) pid=\(snapshot.target.pid ?? 0, privacy: .public) targetFrame=\(NSStringFromRect(snapshot.target.frame), privacy: .public) captureFrame=\(NSStringFromRect(snapshot.frame.frame), privacy: .public) pictureFrame=\(NSStringFromRect(snapshot.selectionPictureFrame(in: self.currentLayout)), privacy: .public) measuredToolbar=\(snapshot.hasMeasuredChromeToolbar, privacy: .public) toolbarCompanions=[\(toolbarCompanions, privacy: .public)] blockers=[\(blockers, privacy: .public)]"
             )
         }
         for entry in entries.values {

@@ -449,6 +449,34 @@ public final class ScreenCapturer {
         return picture
     }
 
+    // Chrome toolbar surfaces are captured inside the page bitmap and also listed as separate windows.
+    // Ignore only same-process surfaces that align with the measured toolbar extension when previewing it.
+    nonisolated static func chromeFullscreenToolbarCompanionIDs(
+        target: WindowTarget, captureFrame: CGRect, pictureFrame: CGRect, pixelsPerPoint: CGFloat,
+        hasMeasuredToolbar: Bool, candidates: [WindowTarget]
+    ) -> Set<CGWindowID> {
+        guard hasMeasuredToolbar, target.ownerName.localizedCaseInsensitiveContains("Chrome"),
+              let pid = target.pid, pixelsPerPoint.isFinite, pixelsPerPoint > 0 else { return [] }
+        let tolerance = 1 / pixelsPerPoint
+        guard abs(captureFrame.minX - pictureFrame.minX) <= tolerance,
+              abs(captureFrame.width - pictureFrame.width) <= tolerance,
+              abs(captureFrame.minY - pictureFrame.minY) <= tolerance,
+              pictureFrame.maxY > captureFrame.maxY + tolerance else { return [] }
+
+        let toolbarBand = CGRect(
+            x: pictureFrame.minX, y: captureFrame.maxY,
+            width: pictureFrame.width, height: pictureFrame.maxY - captureFrame.maxY
+        )
+        return Set(candidates.compactMap { candidate in
+            guard candidate.id != target.id, candidate.pid == pid,
+                  abs(candidate.frame.minX - pictureFrame.minX) <= tolerance,
+                  abs(candidate.frame.maxX - pictureFrame.maxX) <= tolerance,
+                  abs(candidate.frame.maxY - pictureFrame.maxY) <= tolerance,
+                  !candidate.frame.intersection(toolbarBand).isEmpty else { return nil }
+            return candidate.id
+        })
+    }
+
     private static func windowPicture(
         _ window: SCWindow, capture: WindowCaptureFilter, shadow: Bool, showsCursor: Bool, size: CGSize? = nil
     ) async throws -> (picture: WindowPicture, scale: CGFloat) {

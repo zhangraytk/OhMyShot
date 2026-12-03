@@ -69,6 +69,36 @@ struct ScreenCapturerTests {
         ) == nil)
     }
 
+    @Test func fullscreenChromeToolbarSurfacesDoNotCountAsExternalPreviewOccluders() {
+        let selected = WindowTarget(
+            id: 518, frame: CGRect(x: 0, y: 0, width: 2560, height: 1440),
+            ownerName: "Google Chrome", title: nil, pid: 712
+        )
+        let capture = CGRect(x: 0, y: 0, width: 2560, height: 1393)
+        let picture = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let candidates = [
+            WindowTarget(id: 519, frame: CGRect(x: 0, y: 1393, width: 2560, height: 47),
+                         ownerName: "Google Chrome", title: nil, pid: 712),
+            WindowTarget(id: 521, frame: CGRect(x: 0, y: 1325, width: 2560, height: 115),
+                         ownerName: "Google Chrome", title: nil, pid: 712),
+            WindowTarget(id: 522, frame: CGRect(x: 0, y: 900, width: 2560, height: 200),
+                         ownerName: "Google Chrome", title: nil, pid: 712),
+            WindowTarget(id: 523, frame: CGRect(x: 0, y: 1393, width: 2560, height: 47),
+                         ownerName: "Other App", title: nil, pid: 713),
+            WindowTarget(id: 524, frame: CGRect(x: 0, y: 1393, width: 2560, height: 47),
+                         ownerName: "Google Chrome", title: nil, pid: 713)
+        ]
+
+        #expect(ScreenCapturer.chromeFullscreenToolbarCompanionIDs(
+            target: selected, captureFrame: capture, pictureFrame: picture, pixelsPerPoint: 2,
+            hasMeasuredToolbar: true, candidates: candidates
+        ) == [519, 521])
+        #expect(ScreenCapturer.chromeFullscreenToolbarCompanionIDs(
+            target: selected, captureFrame: capture, pictureFrame: picture, pixelsPerPoint: 2,
+            hasMeasuredToolbar: false, candidates: candidates
+        ).isEmpty)
+    }
+
     @Test func displayBoundWindowCaptureRequiresAVisibleWindowFullyOnOneDisplay() {
         let displays = [CGRect(x: 0, y: 0, width: 1200, height: 800), CGRect(x: 1200, y: 0, width: 1600, height: 900)]
         #expect(ScreenCapturer.displayBoundWindowIndex(
