@@ -2509,17 +2509,22 @@ extension OverlayController {
         let catalog = hoverWindows.isEmpty ? windows : hoverWindows
         let snapshots = targets.compactMap { snapshotStore?.cached($0) ?? pregrabbedWindow(for: $0) }
         let renderedIDs = Set(snapshots.map(\.target.id))
-        let occlusion = Dictionary(uniqueKeysWithValues: snapshots.compactMap { snapshot -> (CGWindowID, [CGRect])? in
-            guard let index = catalog.firstIndex(where: { $0.id == snapshot.target.id }) else { return nil }
+        var occlusion: [CGWindowID: [CGRect]] = [:]
+        var occlusionSources: [CGWindowID: [WindowTarget]] = [:]
+        for snapshot in snapshots {
+            guard let index = catalog.firstIndex(where: { $0.id == snapshot.target.id }) else { continue }
             let picture = snapshot.selectionPictureFrame(in: currentLayout)
-            let overlaps = catalog[..<index].compactMap { front -> CGRect? in
+            let blockers = catalog[..<index].filter { front in
                 // Display-sized overlays may be transparent across almost all their bounds.
-                guard !front.isElevatedDisplayCovering, !renderedIDs.contains(front.id) else { return nil }
-                let overlap = front.frame.intersection(picture)
-                return overlap.isEmpty ? nil : overlap
+                !front.isElevatedDisplayCovering && !renderedIDs.contains(front.id)
+                    && !front.frame.intersection(picture).isEmpty
             }
-            return overlaps.isEmpty ? nil : (snapshot.target.id, overlaps)
-        })
+            let overlaps = blockers.map { $0.frame.intersection(picture) }
+            if !overlaps.isEmpty {
+                occlusion[snapshot.target.id] = overlaps
+                occlusionSources[snapshot.target.id] = blockers
+            }
+        }
         let activeIDs = Set(occlusion.keys)
         for id in Array(previewBlurJobs.keys) where !activeIDs.contains(id) {
             previewBlurJobs.removeValue(forKey: id)?.cancel()
@@ -2529,6 +2534,15 @@ extension OverlayController {
             prepareOccludedPreview(for: snapshot)
         }
         let blurred = previewBlurImages.compactMapValues(\.image)
+        for snapshot in snapshots where snapshot.target.ownerName.localizedCaseInsensitiveContains("Chrome")
+            && snapshot.target.fillsDisplay(in: currentLayout) {
+            let blockers = (occlusionSources[snapshot.target.id] ?? []).map { blocker in
+                "id=\(blocker.id),pid=\(blocker.pid ?? 0),samePID=\(blocker.pid == snapshot.target.pid),frame=\(NSStringFromRect(blocker.frame))"
+            }.joined(separator: ";")
+            Log.capture.notice(
+                "Capture-flow sample chrome-preview target=\(snapshot.target.id, privacy: .public) pid=\(snapshot.target.pid ?? 0, privacy: .public) targetFrame=\(NSStringFromRect(snapshot.target.frame), privacy: .public) captureFrame=\(NSStringFromRect(snapshot.frame.frame), privacy: .public) pictureFrame=\(NSStringFromRect(snapshot.selectionPictureFrame(in: self.currentLayout)), privacy: .public) measuredToolbar=\(snapshot.hasMeasuredChromeToolbar, privacy: .public) blockers=[\(blockers, privacy: .public)]"
+            )
+        }
         for entry in entries.values {
             entry.view.showWindowPreviews(snapshots, occlusion: occlusion, blurred: blurred)
         }
