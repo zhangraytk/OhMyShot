@@ -69,6 +69,34 @@ struct WindowSnapshotStoreTests {
         #expect(captures == 3)
     }
 
+    @Test func requestingNativeSnapshotReplacesAPinnedFrozenCrop() async throws {
+        let session = UUID()
+        let state = RetryCaptureState()
+        let window = target(9)
+        let store = WindowSnapshotStore(
+            sessionID: session, scheduler: WindowSnapshotScheduler(),
+            captureNative: { selected in
+                state.attempts += 1
+                return Self.snapshot(selected, session: session, serial: 2)
+            }
+        ) { selected in
+            let crop = Self.snapshot(selected, session: session, serial: 1)
+            return WindowSnapshot(
+                sessionID: session, target: selected, frame: crop.frame, pictureFrame: crop.pictureFrame,
+                pixelsPerPoint: 1, capturedAt: crop.capturedAt, isFrozenDisplayCrop: true
+            )
+        }
+        let first = try await store.snapshot(for: window, priority: .selection)
+        try store.pin(first)
+
+        let retried = try await store.snapshot(for: window, priority: .selection, requiresNative: true)
+        #expect(first.isFrozenDisplayCrop)
+        #expect(!retried.isFrozenDisplayCrop)
+        #expect(retried.capturedAt > first.capturedAt)
+        #expect(state.attempts == 1)
+        #expect(store.peek(window)?.capturedAt == retried.capturedAt)
+    }
+
     @Test func pinnedImagesUseByteBudgetAndReleasingPinsAllowsRetry() async throws {
         let session = UUID()
         let bytes = Self.image.bytesPerRow * Self.image.height

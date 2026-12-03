@@ -11,6 +11,14 @@ struct CapturedFrameTests {
         #expect(!snapshot.needsRestoration(visibleBefore: [42], visibleAfter: [42]))
         #expect(snapshot.needsRestoration(visibleBefore: [], visibleAfter: [42]))
         #expect(snapshot.needsRestoration(visibleBefore: [42], visibleAfter: []))
+
+        let translucentPopup = TransientCaptureSnapshot(
+            frame: captured, regions: [captured.frame], compositing: .over, windowID: 42
+        )
+        #expect(!translucentPopup.needsRestoration(visibleBefore: [42], visibleAfter: [42]))
+        #expect(!translucentPopup.needsRestoration(visibleBefore: [42], visibleAfter: []))
+        #expect(!translucentPopup.needsRestoration(visibleBefore: [], visibleAfter: [42]))
+        #expect(translucentPopup.needsRestoration(visibleBefore: [], visibleAfter: []))
     }
 
     /// A display 400 × 300 points at 2×, left of and above the origin, in Display P3: white, with a black

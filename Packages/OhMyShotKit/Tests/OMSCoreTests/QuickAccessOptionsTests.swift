@@ -53,8 +53,26 @@ struct QuickAccessOptionsTests {
         #expect(QuickAccessPlacement.tallestStack(visible: CGRect(x: 0, y: 0, width: 1000, height: 800)) == 748)
     }
 
+    @Test func thePanelStaysAboveTheDisplayBelowIt() {
+        let main = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let builtIn = CGRect(x: 2560, y: 106, width: 1470, height: 956)
+        let upper = CGRect(x: 960, y: 1440, width: 1600, height: 900)
+        let requestedOnUpper = QuickAccessPlacement.panelFrame(
+            corner: .bottomLeft, visible: upper, panelWidth: 288, panelHeight: 420, margin: 34
+        )
+        let onUpper = QuickAccessPlacement.keepingPanelOnDisplay(requestedOnUpper, display: upper, neighboringDisplays: [main, builtIn])
+        #expect(onUpper == CGRect(x: 952, y: 1440, width: 288, height: 420))
+        #expect(onUpper.intersection(main).isEmpty)
+
+        let requestedOnBuiltIn = requestedOnUpper.offsetBy(dx: 1600, dy: -1334)
+        let onBuiltIn = QuickAccessPlacement.keepingPanelOnDisplay(requestedOnBuiltIn, display: builtIn, neighboringDisplays: [main, upper])
+        #expect(onBuiltIn == requestedOnBuiltIn)
+        #expect(QuickAccessPlacement.keepingPanelOnDisplay(requestedOnUpper, display: upper, neighboringDisplays: [builtIn]) == requestedOnUpper)
+    }
+
     @Test func theStackFollowsThePointerOnlyWhenAskedTo() {
         #expect(QuickAccessPlacement.display(forCaptureOn: 1, pointerOn: 2, followsPointer: false) == 1)
+        #expect(QuickAccessPlacement.display(forCaptureOn: 3, pointerOn: 1, followsPointer: false) == 3)
         #expect(QuickAccessPlacement.display(forCaptureOn: 1, pointerOn: 2, followsPointer: true) == 2)
         // A pointer that is on no display leaves it where the capture was taken.
         #expect(QuickAccessPlacement.display(forCaptureOn: 1, pointerOn: nil, followsPointer: true) == 1)

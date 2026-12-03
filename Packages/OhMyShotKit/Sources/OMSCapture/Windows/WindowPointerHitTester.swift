@@ -1,5 +1,6 @@
 import CoreGraphics
 import OMSCore
+import OSLog
 
 /// A bit per source pixel. Keep partial opacity hittable, including translucent panels and antialiased edges.
 nonisolated struct WindowAlphaMask: Sendable {
@@ -67,6 +68,7 @@ final class WindowPointerHitTester {
     private let cachedSnapshot: (WindowTarget) -> WindowSnapshot?
     private let didResolve: () -> Void
     private var masks: [Key: (alpha: WindowAlphaMask, frame: CGRect)] = [:]
+    private var measuredChromeFrames: [Key: CGRect] = [:]
     private var unavailable: Set<Key> = []
     private var remainingBytes = 32 * 1024 * 1024
     private var pending: Task<Void, Never>?
@@ -81,8 +83,22 @@ final class WindowPointerHitTester {
         self.didResolve = didResolve
     }
 
+    func measuredChromeSelectionFrame(for target: WindowTarget) -> CGRect? {
+        if let frame = measuredChromeFrames[Key(target)] { return frame }
+        guard let snapshot = cachedSnapshot(target) ?? store.peek(target),
+              snapshot.hasMeasuredChromeToolbar,
+              Self.canMap(snapshot, onto: target, in: layout) else { return nil }
+        return snapshot.selectionFrame(in: layout)
+    }
+
     func hits(_ target: WindowTarget, at point: CGPoint) -> Bool {
-        guard target.frame.contains(point) else { return false }
+        let cached = cachedSnapshot(target) ?? store.peek(target)
+        let measuredFrame = cached.flatMap { snapshot in
+            Self.canMap(snapshot, onto: target, in: layout) && snapshot.hasMeasuredChromeToolbar
+                ? snapshot.selectionFrame(in: layout) : nil
+        }
+        guard target.frame.contains(point) || measuredFrame?.contains(point) == true
+                || Self.mayHaveChromeToolbar(at: point, for: target, in: layout) else { return false }
         let key = Key(target)
         if let mask = masks[key] { return mask.alpha.contains(point, in: mask.frame) }
         if pending == nil, remainingBytes > 0, !unavailable.contains(key) {
@@ -92,6 +108,19 @@ final class WindowPointerHitTester {
                     snapshot = cached
                 } else {
                     snapshot = try? await store.snapshot(for: target, priority: .prefetch)
+                }
+                if let snapshot, snapshot.hasMeasuredChromeToolbar,
+                   Self.canMap(snapshot, onto: target, in: layout) {
+                    self?.measuredChromeFrames[key] = snapshot.selectionFrame(in: layout)
+                }
+                let isChrome = target.ownerName.lowercased().contains("chrome")
+                if let snapshot, isChrome || target.fillsDisplay(in: layout) {
+                    let frame = snapshot.selectionFrame(in: layout)
+                    let picture = snapshot.selectionPictureFrame(in: layout)
+                    let kind = target.ownerName.lowercased().contains("chrome") ? "chrome" : "fullscreen-other"
+                    Log.capture.info(
+                        "Window hit-map geometry kind=\(kind, privacy: .public) accepted=\(Self.canMap(snapshot, onto: target, in: layout), privacy: .public) target=\(NSStringFromRect(target.frame), privacy: .public) selection=\(NSStringFromRect(frame), privacy: .public) picture=\(NSStringFromRect(picture), privacy: .public) capture=\(NSStringFromRect(snapshot.frame.frame), privacy: .public) pixels=\(snapshot.frame.image.width)x\(snapshot.frame.image.height, privacy: .public) scale=\(snapshot.pixelsPerPoint, privacy: .public)"
+                    )
                 }
                 let result: (alpha: WindowAlphaMask, frame: CGRect)?
                 if let snapshot, Self.canMap(snapshot, onto: target, in: layout), !Task.isCancelled {
@@ -127,7 +156,21 @@ final class WindowPointerHitTester {
 
     private static func canMap(_ snapshot: WindowSnapshot, onto target: WindowTarget, in layout: DisplayLayout) -> Bool {
         let frame = snapshot.selectionFrame(in: layout)
-        return frame == target.frame || (target.hasPaddedPopupBounds && target.frame.contains(frame))
+        return frame == target.frame || (snapshot.hasMeasuredChromeToolbar && frame.contains(target.frame))
+            || (target.hasPaddedPopupBounds && target.frame.contains(frame))
+    }
+
+    private static func mayHaveChromeToolbar(at point: CGPoint, for target: WindowTarget, in layout: DisplayLayout) -> Bool {
+        guard target.ownerName.lowercased().contains("chrome") else { return false }
+        return layout.displays.contains(where: { display in
+            let frame = display.frame
+            let window = target.frame
+            let topGap = frame.maxY - window.maxY
+            return abs(window.minX - frame.minX) <= 1 && abs(window.width - frame.width) <= 1
+                && abs(window.minY - frame.minY) <= 1 && window.height >= frame.height * 0.75
+                && topGap > 0 && topGap <= 100 && point.x >= frame.minX && point.x <= frame.maxX
+                && point.y > window.maxY && point.y <= frame.maxY
+        })
     }
 
     func close() {

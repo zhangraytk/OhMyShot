@@ -127,34 +127,87 @@ struct WindowPointerHitTesterTests {
         #expect(tester.hits(menu, at: edge) == !isTrimmed)
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func displaySizedBitmapUsesTheSameFullscreenOriginForPreviewAndHitTesting() async {
+    @Test(.timeLimit(.minutes(1)), arguments: [12, 20], [false, true])
+    func fullscreenBitmapUsesTheSameOriginForPreviewAndHitTesting(toolbarHeight: Int, catalogFillsDisplay: Bool) async throws {
         let displayBounds = CGRect(x: 2560, y: -378, width: 100, height: 100)
         let display = DisplayInfo(id: 5, name: "Fullscreen", frame: displayBounds,
                                   pixelSize: displayBounds.size, backingScale: 1, maximumPotentialEDR: 1)
         let frame = CGRect(origin: displayBounds.origin, size: CGSize(width: 100, height: 80))
-        var target = WindowTarget(id: 1, frame: frame, ownerName: "Fullscreen fixture", title: nil)
+        let catalogFrame = catalogFillsDisplay ? displayBounds : frame
+        var target = WindowTarget(id: 1, frame: catalogFrame, ownerName: "Fullscreen fixture", title: nil)
         target.isElevatedDisplayCovering = true
-        let fixture = image(width: 100, height: 100) { x, y in x == 3 && y == 23 ? 255 : 0 }
-        let session = UUID()
-        let store = WindowSnapshotStore(sessionID: session, scheduler: WindowSnapshotScheduler()) { target in
-            WindowSnapshot(
-                sessionID: session, target: target,
-                frame: CapturedFrame(image: fixture, hdrImage: nil, displayID: display.id, frame: frame),
-                pictureFrame: displayBounds.offsetBy(dx: 0, dy: -10), pixelsPerPoint: 1, capturedAt: Date()
+        let pixelHeight = 80 + toolbarHeight
+        let fixture = image(width: 100, height: pixelHeight) { x, y in x == 3 && y == toolbarHeight + 3 ? 255 : 0 }
+        let toolbar = CGRect(x: frame.minX, y: frame.maxY, width: frame.width, height: CGFloat(toolbarHeight))
+        let expectedPicture = frame.union(toolbar)
+        let layout = DisplayLayout(displays: [display])
+        let nativePlacement: CGRect?
+        if toolbarHeight == 20 {
+            nativePlacement = nil
+        } else {
+            let measured = ScreenCapturer.chromeFullscreenPictureFrame(
+                window: frame, display: displayBounds, pixelSize: CGSize(width: 100, height: pixelHeight), scale: 1,
+                toolbarFrames: { [toolbar] }
             )
+            nativePlacement = try #require(measured)
+        }
+        let capture = CapturedFrame(image: fixture, hdrImage: nil, displayID: display.id, frame: frame, windowPictureFrame: nativePlacement)
+        let session = UUID()
+        let snapshot = WindowSnapshot(
+            sessionID: session, target: target, frame: capture,
+            pictureFrame: nativePlacement ?? expectedPicture.offsetBy(dx: 0, dy: -10), pixelsPerPoint: 1, capturedAt: Date()
+        )
+        #expect(snapshot.selectionFrame(in: layout) == catalogFrame)
+        #expect(snapshot.selectionPictureFrame(in: layout) == expectedPicture)
+        #expect(WindowSnapshot.outputPictureFrame([snapshot], in: layout) == expectedPicture)
+        let store = WindowSnapshotStore(sessionID: session, scheduler: WindowSnapshotScheduler()) { _ in
+            snapshot
         }
         let (updates, resolved) = AsyncStream<Void>.makeStream()
         defer { resolved.finish() }
-        let tester = WindowPointerHitTester(store: store, layout: DisplayLayout(displays: [display])) { resolved.yield(()) }
+        let tester = WindowPointerHitTester(store: store, layout: layout) { resolved.yield(()) }
         defer { tester.close() }
-        let visible = CGPoint(x: displayBounds.minX + 3.5, y: displayBounds.maxY - 23.5)
+        let visible = CGPoint(x: frame.minX + 3.5, y: frame.maxY - 3.5)
         let transparent = CGPoint(x: visible.x, y: visible.y - 20)
         #expect(!tester.hits(target, at: visible))
         var iterator = updates.makeAsyncIterator()
         _ = await iterator.next()
         #expect(tester.hits(target, at: visible))
         #expect(!tester.hits(target, at: transparent))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func measuredChromeToolbarExpandsSelectionAndRemainsHittable() async throws {
+        let displayBounds = CGRect(x: 2560, y: 106, width: 100, height: 100)
+        let display = DisplayInfo(id: 5, name: "Fullscreen", frame: displayBounds,
+                                  pixelSize: displayBounds.size, backingScale: 1, maximumPotentialEDR: 1)
+        let page = CGRect(x: 2560, y: 106, width: 100, height: 80)
+        let toolbar = CGRect(x: page.minX, y: page.maxY, width: page.width, height: 20)
+        let target = WindowTarget(id: 1, frame: page, ownerName: "Google Chrome", title: nil)
+        let pixels = image(width: 100, height: 100) { _, _ in 255 }
+        let registeredFrame = page.union(toolbar)
+        let captured = CapturedFrame(
+            image: pixels, hdrImage: nil, displayID: display.id, frame: page, windowPictureFrame: registeredFrame
+        )
+        let session = UUID()
+        let snapshot = WindowSnapshot(
+            sessionID: session, target: target, frame: captured,
+            pictureFrame: registeredFrame, pixelsPerPoint: 1, capturedAt: Date()
+        )
+        let layout = DisplayLayout(displays: [display])
+        #expect(snapshot.hasMeasuredChromeToolbar)
+        #expect(snapshot.selectionFrame(in: layout) == registeredFrame)
+        let store = WindowSnapshotStore(sessionID: session, scheduler: WindowSnapshotScheduler()) { _ in snapshot }
+        let (updates, resolved) = AsyncStream<Void>.makeStream()
+        defer { resolved.finish() }
+        let tester = WindowPointerHitTester(store: store, layout: layout) { resolved.yield(()) }
+        defer { tester.close() }
+        let titlebarPoint = CGPoint(x: toolbar.midX, y: toolbar.midY)
+        #expect(tester.hits(target, at: titlebarPoint))
+        var iterator = updates.makeAsyncIterator()
+        _ = await iterator.next()
+        #expect(tester.hits(target, at: titlebarPoint))
+        #expect(tester.measuredChromeSelectionFrame(for: target) == registeredFrame)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OMS_TEST_CODEX_OVERLAY"] == "1"))

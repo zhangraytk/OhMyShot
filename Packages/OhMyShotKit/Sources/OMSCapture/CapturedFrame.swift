@@ -18,9 +18,12 @@ nonisolated public struct TransientCaptureSnapshot: Sendable {
         self.windowID = windowID
     }
 
-    /// A live base capture already contains this window only when it remains visible across the capture interval.
+    /// Blend translucent pixels only when the popup was absent throughout the observed capture interval.
     public func needsRestoration(visibleBefore: Set<CGWindowID>, visibleAfter: Set<CGWindowID>) -> Bool {
         guard let windowID else { return true }
+        if compositing == .over {
+            return !visibleBefore.contains(windowID) && !visibleAfter.contains(windowID)
+        }
         return !visibleBefore.contains(windowID) || !visibleAfter.contains(windowID)
     }
 }

@@ -97,6 +97,25 @@ struct OverlayMultiDisplayFocusTests: OverlayControllerTestSupport {
         #expect(viewA.hoveredWindow == spanning)
     }
 
+    @Test func windowModeRefreshesHoveredFrameAfterMeasuredChromeGeometryArrives() {
+        let view = OverlayView(display: Self.displayA)
+        let contentFrame = CGRect(x: 100_100, y: 100, width: 600, height: 400)
+        let measuredFrame = CGRect(x: 100_100, y: 80, width: 600, height: 420)
+        let target = WindowTarget(id: 40, frame: contentFrame, ownerName: "Google Chrome", title: "Page")
+        let measuredTarget = WindowTarget(id: 40, frame: measuredFrame, ownerName: "Google Chrome", title: "Page")
+        view.reset(pointer: CGPoint(x: 100_200, y: 200), mode: .window, windows: [target], showsToolbar: false)
+
+        view.updateWindows([measuredTarget])
+
+        #expect(view.hoveredWindow == measuredTarget)
+        #expect(view.border.path?.boundingBox == CGRect(
+            x: measuredFrame.minX - Self.displayA.frame.minX,
+            y: measuredFrame.minY - Self.displayA.frame.minY,
+            width: measuredFrame.width,
+            height: measuredFrame.height
+        ))
+    }
+
     /// `F-02`: When a hosted setup view is open on Display A, pointer movement onto Display B does not steal focus.
     @Test func hostedSetupViewKeepsFocusWhenPointerMovesToAnotherDisplay() throws {
         let controller = try makeController()

@@ -80,6 +80,57 @@ struct OverlayAllInOneSnapshotSetupTests: OverlayControllerTestSupport {
         #expect(captures == 1)
     }
 
+    @Test func copyTextRetriesWithNativePixelsAfterRejectingFrozenCrop() async throws {
+        let controller = try makeController()
+        defer { controller.cancel() }
+        controller.freezesScreen = false
+        var outcome: OverlayController.Outcome?
+        var snapshotErrors = 0
+        var nativeCaptures = 0
+        let frame = CGRect(x: 100_150, y: 220, width: 250, height: 180)
+        var target = WindowTarget(id: 74, frame: frame, ownerName: "Utility", title: nil)
+        target.isFocusSensitive = true
+        let native = try #require(Self.solidFrame(on: Self.displayA, red: 0, green: 0, blue: 1).cropped(to: frame))
+        let fallback = try #require(Self.solidFrame(on: Self.displayA, red: 1, green: 0, blue: 0).cropped(to: frame))
+        controller.onWindowSnapshotError = { _ in snapshotErrors += 1 }
+        controller.injectWindowSnapshots(captureNative: { sessionID, selected in
+            nativeCaptures += 1
+            return WindowSnapshot(
+                sessionID: sessionID, target: selected, frame: native, pictureFrame: frame,
+                pixelsPerPoint: 2, capturedAt: Date()
+            )
+        }) { sessionID, selected in
+            WindowSnapshot(
+                sessionID: sessionID, target: selected, frame: fallback, pictureFrame: frame,
+                pixelsPerPoint: 2, capturedAt: Date(), isFrozenDisplayCrop: true
+            )
+        }
+        controller.begin(options: .init(allInOne: .init())) { outcome = $0 }
+        controller.injectHoverWindows([target])
+        let view = try #require(controller.overlayView(for: Self.displayA.id))
+        controller.overlayView(view, didSelectWindows: [target], modifiers: [])
+        let setup = try #require(controller.allInOneSetup)
+        let loading = setup.accessibilityValue() as? String
+        try await waitUntil(200, interval: .milliseconds(2)) { setup.accessibilityValue() as? String != loading }
+
+        controller.endAllInOne(.text, setup.area, on: setup.display)
+        #expect(snapshotErrors == 1)
+        #expect(outcome == nil)
+        #expect(nativeCaptures == 0)
+
+        controller.endAllInOne(.text, setup.area, on: setup.display)
+        try await waitUntil(200, interval: .milliseconds(2)) { outcome != nil }
+        guard case .allInOneWindows(.text, let targets, _, _, let frame) = outcome else {
+            Issue.record("Expected Text capture from the native retry")
+            return
+        }
+        let pixels = try #require(frame)
+        #expect(targets.map(\.id) == [target.id])
+        #expect(samplePixel(pixels.image, x: pixels.image.width / 2, y: pixels.image.height / 2) == [0, 0, 255, 255])
+        #expect(nativeCaptures == 1)
+        #expect(snapshotErrors == 1)
+    }
+
     @Test func setupRehostsAfterAConfirmedWindowMovesDisplays() async throws {
         let controller = try makeController()
         defer { controller.cancel() }
