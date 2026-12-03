@@ -328,19 +328,14 @@ public final class OverlayController {
     private var previewBlurJobs: [CGWindowID: Task<Void, Never>] = [:]
     private var previewBlurJobIDs: [CGWindowID: UUID] = [:]
     private var previewBlurImages: [CGWindowID: (source: ObjectIdentifier, image: CGImage?)] = [:]
-    private struct PreviewOcclusionCache {
-        let pid: pid_t?
-        let source: ObjectIdentifier
-        let assessment: WindowOcclusionAssessment
-    }
-    private struct PreviewOcclusionJob {
-        let id: UUID
-        let source: ObjectIdentifier
-        let task: Task<Void, Never>
-    }
-    private var previewOcclusionCache: [CGWindowID: PreviewOcclusionCache] = [:]
-    private var previewOcclusionJobs: [CGWindowID: PreviewOcclusionJob] = [:]
-    private var previewUnknownDiagnostics: Set<CGWindowID> = []
+    private lazy var previewOcclusionResolver = WindowOcclusionResolver(
+        snapshot: { [weak self] in self?.snapshotStore?.peek($0) },
+        isCurrentTarget: { [weak self] in self?.isCurrentPreviewTarget($0) == true },
+        didResolve: { [weak self] in
+            guard let self else { return }
+            renderWindowPreviews(hovering: hoverSnapshotTarget)
+        }
+    )
     private var startupSnapshotTask: Task<Void, Never>?
     private var hoverSnapshotTarget: WindowTarget?
     private var selectionSnapshotTask: Task<Void, Never>?
@@ -2553,7 +2548,7 @@ extension OverlayController {
                     && !toolbarCompanions.contains(front.id)
                     && !front.frame.intersection(picture).isEmpty
             }
-            let classified = assessPreviewOcclusionCandidates(candidates)
+            let classified = previewOcclusionResolver.assess(candidates, in: currentLayout)
             assessmentTargetIDs.formUnion(candidates.map(\.id))
             let blockers = classified.occluding
             if !classified.unknown.isEmpty { unknownOcclusionSources[snapshot.target.id] = classified.unknown }
@@ -2569,9 +2564,7 @@ extension OverlayController {
             previewBlurJobIDs.removeValue(forKey: id)
             Log.capture.debug("Capture-flow preview async target=\(id, privacy: .public) action=cancel reason=no-longer-occluded")
         }
-        for id in Array(previewOcclusionJobs.keys) where !assessmentTargetIDs.contains(id) {
-            previewOcclusionJobs.removeValue(forKey: id)?.task.cancel()
-        }
+        previewOcclusionResolver.cancelJobs(except: assessmentTargetIDs)
         previewBlurImages = previewBlurImages.filter { activeIDs.contains($0.key) }
         for snapshot in snapshots where activeIDs.contains(snapshot.target.id) {
             prepareOccludedPreview(for: snapshot)
@@ -2593,80 +2586,9 @@ extension OverlayController {
         }
     }
 
-    private func assessPreviewOcclusionCandidates(_ candidates: [WindowTarget]) -> (occluding: [WindowTarget], unknown: [String]) {
-        var occluding: [WindowTarget] = []
-        var unknown: [String] = []
-        for candidate in candidates {
-            switch previewOcclusionAssessment(for: candidate) {
-            case .occluding:
-                occluding.append(candidate)
-            case .nonOccluding:
-                continue
-            case .unknown:
-                unknown.append("id=\(candidate.id),pid=\(candidate.pid ?? 0),frame=\(NSStringFromRect(candidate.frame))")
-            }
-        }
-        return (occluding, unknown)
-    }
-
-    private func previewOcclusionAssessment(for target: WindowTarget) -> WindowOcclusionAssessment {
-        guard let snapshot = snapshotStore?.peek(target) else {
-            logUnknownPreviewOcclusion(target, reason: "cache-miss")
-            return .unknown
-        }
-        let source = ObjectIdentifier(snapshot.frame.image)
-        guard WindowOcclusionClassifier.geometryMatches(snapshot, target: target, in: currentLayout) else {
-            previewOcclusionJobs.removeValue(forKey: target.id)?.task.cancel()
-            previewOcclusionCache.removeValue(forKey: target.id)
-            logUnknownPreviewOcclusion(target, reason: "geometry-mismatch window=\(NSStringFromRect(target.frame)) picture=\(NSStringFromRect(snapshot.selectionPictureFrame(in: currentLayout))) pixels=\(snapshot.frame.image.width)x\(snapshot.frame.image.height) scale=\(snapshot.pixelsPerPoint)")
-            return .unknown
-        }
-        if let cached = previewOcclusionCache[target.id], cached.pid == target.pid, cached.source == source {
-            return cached.assessment
-        }
-        guard previewOcclusionJobs[target.id]?.source != source else { return .unknown }
-
-        previewOcclusionJobs.removeValue(forKey: target.id)?.task.cancel()
-        let jobID = UUID()
-        let image = snapshot.frame.image
-        let frame = snapshot.selectionPictureFrame(in: currentLayout)
-        let scale = snapshot.pixelsPerPoint
-        let task = Task { [weak self] in
-            let mask = await Task.detached(priority: .utility) {
-                WindowAlphaMask(image: image, frame: frame, scale: scale)
-            }.value
-            guard let self else { return }
-            guard previewOcclusionJobs[target.id]?.id == jobID else {
-                Log.capture.debug("Capture-flow occlusion async target=\(target.id, privacy: .public) result=stale action=discard")
-                return
-            }
-            previewOcclusionJobs[target.id] = nil
-            let currentCatalog = hoverWindows.isEmpty ? windows : hoverWindows
-            guard let currentTarget = currentCatalog.first(where: { $0.hasSameIdentity(as: target) }),
-                  currentTarget.frame == target.frame,
-                  let current = snapshotStore?.peek(target), current.frame.image === image else {
-                Log.capture.debug("Capture-flow occlusion async target=\(target.id, privacy: .public) result=stale action=discard reason=target-or-snapshot-changed")
-                renderWindowPreviews(hovering: hoverSnapshotTarget)
-                return
-            }
-            let assessment = WindowOcclusionClassifier.assess(mask)
-            previewUnknownDiagnostics.remove(target.id)
-            previewOcclusionCache[target.id] = PreviewOcclusionCache(
-                pid: target.pid, source: source, assessment: assessment
-            )
-            Log.capture.info(
-                "Capture-flow occlusion async target=\(target.id, privacy: .public) source=\(String(describing: source), privacy: .public) result=\(assessment.rawValue, privacy: .public) maskBytes=\(mask?.byteCount ?? 0, privacy: .public)"
-            )
-            renderWindowPreviews(hovering: hoverSnapshotTarget)
-        }
-        previewOcclusionJobs[target.id] = PreviewOcclusionJob(id: jobID, source: source, task: task)
-        Log.capture.debug("Capture-flow occlusion async target=\(target.id, privacy: .public) source=\(String(describing: source), privacy: .public) action=start")
-        return .unknown
-    }
-
-    private func logUnknownPreviewOcclusion(_ target: WindowTarget, reason: String) {
-        guard previewUnknownDiagnostics.insert(target.id).inserted else { return }
-        Log.capture.debug("Capture-flow occlusion target=\(target.id, privacy: .public) result=unknown reason=\(reason, privacy: .public)")
+    private func isCurrentPreviewTarget(_ target: WindowTarget) -> Bool {
+        let catalog = hoverWindows.isEmpty ? windows : hoverWindows
+        return catalog.contains { $0.hasSameIdentity(as: target) && $0.frame == target.frame }
     }
 
     private func prepareOccludedPreview(for snapshot: WindowSnapshot) {
@@ -2713,10 +2635,7 @@ extension OverlayController {
         previewBlurJobs.removeAll()
         previewBlurJobIDs.removeAll()
         previewBlurImages.removeAll()
-        for job in previewOcclusionJobs.values { job.task.cancel() }
-        previewOcclusionJobs.removeAll()
-        previewOcclusionCache.removeAll()
-        previewUnknownDiagnostics.removeAll()
+        previewOcclusionResolver.reset()
         snapshotStore?.retainPins(for: targets)
         for entry in entries.values { entry.view.showWindowPreviews([]) }
     }
