@@ -7,7 +7,7 @@ import Testing
 #if DEBUG
 @MainActor
 struct OverlayUnknownOcclusionTests: OverlayControllerTestSupport {
-    @Test func uncachedFrontWindowKeepsTheOriginalPreviewAndCaptureEligibility() async throws {
+    @Test func uncachedFrontWindowKeepsTheFrozenDesktopAndCaptureEligibility() async throws {
         let controller = try makeController()
         defer { controller.cancel() }
         controller.freezesScreen = true
@@ -20,8 +20,8 @@ struct OverlayUnknownOcclusionTests: OverlayControllerTestSupport {
         var frameIterator = frames.makeAsyncIterator()
         #expect(await frameIterator.next() == Self.displayA.id)
 
-        let original = try Self.solidFrame(on: Self.displayA, red: 1, green: 0, blue: 0)
-        let replacement = try Self.solidFrame(on: Self.displayA, red: 0, green: 0, blue: 1)
+        let original = try Self.solidFrame(on: Self.displayA, red: 0, green: 0, blue: 1)
+        let replacement = try Self.solidFrame(on: Self.displayA, red: 0, green: 1, blue: 0)
         var captureCount = 0
         controller.injectWindowSnapshots { sessionID, target in
             captureCount += 1
@@ -34,8 +34,8 @@ struct OverlayUnknownOcclusionTests: OverlayControllerTestSupport {
         }
 
         let view = try #require(controller.overlayView(for: Self.displayA.id))
-        let point = CGPoint(x: 100_720, y: 300)
-        let frame = CGRect(x: 100_700, y: 220, width: 250, height: 180)
+        let point = CGPoint(x: 100_220, y: 300)
+        let frame = CGRect(x: 100_200, y: 220, width: 250, height: 180)
         let target = WindowTarget(id: 71, frame: frame, ownerName: "App", title: nil)
         let front = WindowTarget(id: 72, frame: frame.offsetBy(dx: 125, dy: 0), ownerName: "Front", title: nil)
         controller.injectHoverWindows([front, target])
@@ -44,12 +44,16 @@ struct OverlayUnknownOcclusionTests: OverlayControllerTestSupport {
         try await waitUntil(120, interval: .milliseconds(5)) { view.debugWindowPreviewCount > 0 }
         #expect(view.debugBlurredWindowPreviewIDs.isEmpty)
         #expect(view.debugWindowPreviewOcclusion[target.id] == nil)
+        #expect(view.debugWindowPreviewUncertainOcclusion[target.id] == [front.frame.intersection(frame.insetBy(dx: -24, dy: -24))])
+        #expect(view.debugWindowPreviewAlpha(at: CGPoint(x: 100_400, y: 300)) == 0)
+        #expect(view.debugWindowPreviewAlpha(at: CGPoint(x: 100_250, y: 300)) == 1)
 
         controller.overlayView(view, didPressAt: point)
         controller.overlayView(view, didReleaseWith: [])
         let setup = try #require(controller.allInOneSetup)
         #expect(view.debugWindowPreviewIsAboveDimming)
         #expect(view.debugWindowPreviewOcclusion.isEmpty)
+        #expect(view.debugWindowPreviewUncertainOcclusion.isEmpty)
         #expect(view.debugBlurredWindowPreviewIDs.isEmpty)
         #expect(setup.area == frame.intersection(Self.displayA.frame))
 

@@ -89,6 +89,7 @@ final class OverlayView: NSView {
     private let windowPreviewLayer = CALayer()
     private var windowPreviews: [WindowSnapshot] = []
     private var windowPreviewOcclusion: [CGWindowID: [CGRect]] = [:]
+    private var windowPreviewUncertainOcclusion: [CGWindowID: [CGRect]] = [:]
     private var windowPreviewBlurred: [CGWindowID: CGImage] = [:]
     /// The edges of the selection that snapped to text, drawn over `border` in the accent.
     let snapEdges = CAShapeLayer()
@@ -285,22 +286,28 @@ final class OverlayView: NSView {
 
     /// Places native window pixels over the immutable desktop and clips them at the display edges.
     func showWindowPreviews(
-        _ snapshots: [WindowSnapshot], occlusion: [CGWindowID: [CGRect]] = [:], blurred: [CGWindowID: CGImage] = [:]
+        _ snapshots: [WindowSnapshot], occlusion: [CGWindowID: [CGRect]] = [:],
+        uncertainOcclusion: [CGWindowID: [CGRect]] = [:], blurred: [CGWindowID: CGImage] = [:]
     ) {
         let visible = snapshots.filter { !$0.selectionPictureFrame(in: displayLayout).intersection(display.frame).isEmpty }
         let blurChanged = blurred.count != windowPreviewBlurred.count
             || blurred.contains { windowPreviewBlurred[$0.key] !== $0.value }
-        guard blurChanged || occlusion != windowPreviewOcclusion || visible.count != windowPreviews.count || !zip(visible, windowPreviews).allSatisfy({ current, previous in
+        guard blurChanged || occlusion != windowPreviewOcclusion || uncertainOcclusion != windowPreviewUncertainOcclusion
+            || visible.count != windowPreviews.count || !zip(visible, windowPreviews).allSatisfy({ current, previous in
             current.frame.image === previous.frame.image && current.frame.frame == previous.frame.frame
                 && current.target.frame == previous.target.frame && current.pictureFrame == previous.pictureFrame
                 && current.pixelsPerPoint == previous.pixelsPerPoint
         }) else { return }
         windowPreviews = visible
         windowPreviewOcclusion = occlusion
+        windowPreviewUncertainOcclusion = uncertainOcclusion
         windowPreviewBlurred = blurred
         let fullscreenSnapshots = visible.filter { $0.target.fillsDisplay(in: displayLayout) }
         if !fullscreenSnapshots.isEmpty {
-            logFullscreenPreviewState(visible, fullscreenCount: fullscreenSnapshots.count, occlusion: occlusion, blurred: blurred)
+            logFullscreenPreviewState(
+                visible, fullscreenCount: fullscreenSnapshots.count, occlusion: occlusion,
+                uncertainOcclusion: uncertainOcclusion, blurred: blurred
+            )
         }
         withoutAnimation {
             let oldCount = windowPreviewLayer.sublayers?.count ?? 0
@@ -316,17 +323,20 @@ final class OverlayView: NSView {
                 container.name = "window-preview-\(snapshot.target.id)"
                 container.frame = image.frame
                 image.frame = container.bounds
-                if let overlaps = occlusion[snapshot.target.id] {
-                    let overlapPath = CGMutablePath()
-                    overlapPath.addRects(overlaps.map {
-                        local($0).offsetBy(dx: -container.frame.minX, dy: -container.frame.minY)
-                    })
+                let overlaps = occlusion[snapshot.target.id] ?? []
+                let uncertainOverlaps = uncertainOcclusion[snapshot.target.id] ?? []
+                if !overlaps.isEmpty || !uncertainOverlaps.isEmpty {
+                    let overlapPath = path(for: overlaps, in: container.frame)
+                    let uncertainPath = path(for: uncertainOverlaps, in: container.frame)
+                    let coveredPath = CGMutablePath()
+                    coveredPath.addPath(overlapPath)
+                    coveredPath.addPath(uncertainPath)
                     let uncovered = CAShapeLayer()
                     uncovered.frame = container.bounds
-                    uncovered.path = CGPath(rect: container.bounds, transform: nil).subtracting(overlapPath)
+                    uncovered.path = CGPath(rect: container.bounds, transform: nil).subtracting(coveredPath)
                     uncovered.fillColor = CGColor(gray: 1, alpha: 1)
                     image.mask = uncovered
-                    if let softened = blurred[snapshot.target.id] {
+                    if !overlaps.isEmpty, let softened = blurred[snapshot.target.id] {
                         let overlap = CAShapeLayer()
                         overlap.frame = container.bounds
                         overlap.path = overlapPath
@@ -348,9 +358,18 @@ final class OverlayView: NSView {
         }
     }
 
+    private func path(for regions: [CGRect], in containerFrame: CGRect) -> CGMutablePath {
+        let path = CGMutablePath()
+        path.addRects(regions.map {
+            local($0).offsetBy(dx: -containerFrame.minX, dy: -containerFrame.minY)
+        })
+        return path
+    }
+
     private func logFullscreenPreviewState(
         _ visible: [WindowSnapshot], fullscreenCount: Int,
-        occlusion: [CGWindowID: [CGRect]], blurred: [CGWindowID: CGImage]
+        occlusion: [CGWindowID: [CGRect]], uncertainOcclusion: [CGWindowID: [CGRect]],
+        blurred: [CGWindowID: CGImage]
     ) {
         let fullscreenIDs = Set(visible.filter { $0.target.fillsDisplay(in: displayLayout) }.map(\.target.id))
         let occludedCount = fullscreenIDs.filter { !(occlusion[$0] ?? []).isEmpty }.count
@@ -358,8 +377,9 @@ final class OverlayView: NSView {
         let layers = visible.map { snapshot in
             let imageID = String(describing: ObjectIdentifier(snapshot.frame.image))
             let ranges = (occlusion[snapshot.target.id] ?? []).map(NSStringFromRect).joined(separator: ";")
+            let uncertain = (uncertainOcclusion[snapshot.target.id] ?? []).map(NSStringFromRect).joined(separator: ";")
             let blurID = blurred[snapshot.target.id].map { String(describing: ObjectIdentifier($0)) } ?? "none"
-            return "window=\(snapshot.target.id),pid=\(snapshot.target.pid ?? 0),image=\(imageID),picture=\(NSStringFromRect(snapshot.selectionPictureFrame(in: displayLayout))),mask=[\(ranges)],blur=\(blurID)"
+            return "window=\(snapshot.target.id),pid=\(snapshot.target.pid ?? 0),image=\(imageID),picture=\(NSStringFromRect(snapshot.selectionPictureFrame(in: displayLayout))),mask=[\(ranges)],unknown=[\(uncertain)],blur=\(blurID)"
         }.joined(separator: ";")
         Log.capture.notice(
             "Capture-flow sample preview display=\(self.display.id, privacy: .public) fullscreenSnapshots=\(fullscreenCount, privacy: .public) occluded=\(occludedCount, privacy: .public) blurred=\(blurredCount, privacy: .public) blurOpacity=0.45 layers=[\(layers, privacy: .public)] oldLayerCount=\(self.windowPreviewLayer.sublayers?.count ?? 0, privacy: .public)"
@@ -380,6 +400,25 @@ final class OverlayView: NSView {
 
     var debugWindowPreviewFrames: [CGRect] { windowPreviewLayer.sublayers?.map(\.frame) ?? [] }
     var debugWindowPreviewOcclusion: [CGWindowID: [CGRect]] { windowPreviewOcclusion }
+    var debugWindowPreviewUncertainOcclusion: [CGWindowID: [CGRect]] { windowPreviewUncertainOcclusion }
+    func debugWindowPreviewAlpha(at point: CGPoint) -> CGFloat? {
+        let scale = display.backingScale
+        let width = Int(ceil(bounds.width * scale))
+        let height = Int(ceil(bounds.height * scale))
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        windowPreviewLayer.render(in: context)
+        guard let data = context.data else { return nil }
+        let localPoint = local(point)
+        let x = Int(localPoint.x * scale)
+        let y = Int(localPoint.y * scale)
+        guard x >= 0, x < width, y >= 0, y < height else { return nil }
+        return CGFloat(data.assumingMemoryBound(to: UInt8.self)[(y * width + x) * 4 + 3]) / 255
+    }
     var debugBlurredWindowPreviewIDs: Set<CGWindowID> { Set(windowPreviewBlurred.keys) }
     var debugWindowPreviewCount: Int { windowPreviewLayer.sublayers?.count ?? 0 }
     func debugWindowPreviewUses(_ image: CGImage) -> Bool {
@@ -497,6 +536,7 @@ final class OverlayView: NSView {
             backdrop.contents = nil
             windowPreviews = []
             windowPreviewOcclusion = [:]
+            windowPreviewUncertainOcclusion = [:]
             windowPreviewBlurred = [:]
             windowPreviewLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
             if oldPreviewCount > 0 {

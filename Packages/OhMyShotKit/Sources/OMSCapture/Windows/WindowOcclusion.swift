@@ -115,9 +115,9 @@ final class WindowOcclusionResolver {
         return .unknown
     }
 
-    func assess(_ targets: [WindowTarget], in layout: DisplayLayout) -> (occluding: [WindowTarget], unknown: [String]) {
+    func assess(_ targets: [WindowTarget], in layout: DisplayLayout) -> (occluding: [WindowTarget], unknown: [WindowTarget]) {
         var occluding: [WindowTarget] = []
-        var unknown: [String] = []
+        var unknown: [WindowTarget] = []
         for target in targets {
             switch assessment(for: target, in: layout) {
             case .occluding:
@@ -125,7 +125,7 @@ final class WindowOcclusionResolver {
             case .nonOccluding:
                 continue
             case .unknown:
-                unknown.append("id=\(target.id),pid=\(target.pid ?? 0),frame=\(NSStringFromRect(target.frame))")
+                unknown.append(target)
             }
         }
         return (occluding, unknown)

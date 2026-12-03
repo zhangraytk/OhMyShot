@@ -2525,6 +2525,7 @@ extension OverlayController {
         let snapshots = targets.compactMap { snapshotStore?.cached($0) ?? pregrabbedWindow(for: $0) }
         let renderedIDs = Set(snapshots.map(\.target.id))
         var occlusion: [CGWindowID: [CGRect]] = [:]
+        var uncertainOcclusion: [CGWindowID: [CGRect]] = [:]
         var occlusionSources: [CGWindowID: [WindowTarget]] = [:]
         var unknownOcclusionSources: [CGWindowID: [String]] = [:]
         var assessmentTargetIDs: Set<CGWindowID> = []
@@ -2551,7 +2552,14 @@ extension OverlayController {
             let classified = previewOcclusionResolver.assess(candidates, in: currentLayout)
             assessmentTargetIDs.formUnion(candidates.map(\.id))
             let blockers = classified.occluding
-            if !classified.unknown.isEmpty { unknownOcclusionSources[snapshot.target.id] = classified.unknown }
+            if !classified.unknown.isEmpty {
+                unknownOcclusionSources[snapshot.target.id] = classified.unknown.map { candidate in
+                    "id=\(candidate.id),pid=\(candidate.pid ?? 0),frame=\(NSStringFromRect(candidate.frame))"
+                }
+                uncertainOcclusion[snapshot.target.id] = classified.unknown.map {
+                    $0.frame.intersection(picture)
+                }
+            }
             let overlaps = blockers.map { $0.frame.intersection(picture) }
             if !overlaps.isEmpty {
                 occlusion[snapshot.target.id] = overlaps
@@ -2582,7 +2590,9 @@ extension OverlayController {
             )
         }
         for entry in entries.values {
-            entry.view.showWindowPreviews(snapshots, occlusion: occlusion, blurred: blurred)
+            entry.view.showWindowPreviews(
+                snapshots, occlusion: occlusion, uncertainOcclusion: uncertainOcclusion, blurred: blurred
+            )
         }
     }
 
