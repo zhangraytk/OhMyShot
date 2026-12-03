@@ -300,18 +300,7 @@ final class OverlayView: NSView {
         windowPreviewBlurred = blurred
         let fullscreenSnapshots = visible.filter { $0.target.fillsDisplay(in: displayLayout) }
         if !fullscreenSnapshots.isEmpty {
-            let fullscreenIDs = Set(fullscreenSnapshots.map(\.target.id))
-            let occludedCount = fullscreenIDs.filter { !(occlusion[$0] ?? []).isEmpty }.count
-            let blurredCount = fullscreenIDs.filter { blurred[$0] != nil }.count
-            let layers = visible.map { snapshot in
-                let imageID = String(describing: ObjectIdentifier(snapshot.frame.image))
-                let ranges = (occlusion[snapshot.target.id] ?? []).map(NSStringFromRect).joined(separator: ";")
-                let blurID = blurred[snapshot.target.id].map { String(describing: ObjectIdentifier($0)) } ?? "none"
-                return "window=\(snapshot.target.id),pid=\(snapshot.target.pid ?? 0),image=\(imageID),picture=\(NSStringFromRect(snapshot.selectionPictureFrame(in: displayLayout))),mask=[\(ranges)],blur=\(blurID)"
-            }.joined(separator: ";")
-            Log.capture.notice(
-                "Capture-flow sample preview display=\(self.display.id, privacy: .public) fullscreenSnapshots=\(fullscreenSnapshots.count, privacy: .public) occluded=\(occludedCount, privacy: .public) blurred=\(blurredCount, privacy: .public) blurOpacity=0.45 layers=[\(layers, privacy: .public)] oldLayerCount=\(self.windowPreviewLayer.sublayers?.count ?? 0, privacy: .public)"
-            )
+            logFullscreenPreviewState(visible, fullscreenCount: fullscreenSnapshots.count, occlusion: occlusion, blurred: blurred)
         }
         withoutAnimation {
             let oldCount = windowPreviewLayer.sublayers?.count ?? 0
@@ -355,16 +344,38 @@ final class OverlayView: NSView {
                 container.addSublayer(image)
                 windowPreviewLayer.addSublayer(container)
             }
-            let actualLayers = (windowPreviewLayer.sublayers ?? []).map { layer in
-                let children = (layer.sublayers ?? []).map { child in
-                    "\(child.name ?? "unnamed"):contents=\(child.contents != nil),mask=\(child.mask != nil),opacity=\(child.opacity)"
-                }.joined(separator: ",")
-                return "\(layer.name ?? "unnamed"):frame=\(NSStringFromRect(layer.frame)),children=[\(children)]"
-            }.joined(separator: ";")
-            Log.capture.debug(
-                "Capture-flow preview layers display=\(self.display.id, privacy: .public) cleared=\(oldCount, privacy: .public) created=\(visible.count, privacy: .public) actual=[\(actualLayers, privacy: .public)]"
-            )
+            logPreviewLayerReplacement(oldCount: oldCount, visible: visible)
         }
+    }
+
+    private func logFullscreenPreviewState(
+        _ visible: [WindowSnapshot], fullscreenCount: Int,
+        occlusion: [CGWindowID: [CGRect]], blurred: [CGWindowID: CGImage]
+    ) {
+        let fullscreenIDs = Set(visible.filter { $0.target.fillsDisplay(in: displayLayout) }.map(\.target.id))
+        let occludedCount = fullscreenIDs.filter { !(occlusion[$0] ?? []).isEmpty }.count
+        let blurredCount = fullscreenIDs.filter { blurred[$0] != nil }.count
+        let layers = visible.map { snapshot in
+            let imageID = String(describing: ObjectIdentifier(snapshot.frame.image))
+            let ranges = (occlusion[snapshot.target.id] ?? []).map(NSStringFromRect).joined(separator: ";")
+            let blurID = blurred[snapshot.target.id].map { String(describing: ObjectIdentifier($0)) } ?? "none"
+            return "window=\(snapshot.target.id),pid=\(snapshot.target.pid ?? 0),image=\(imageID),picture=\(NSStringFromRect(snapshot.selectionPictureFrame(in: displayLayout))),mask=[\(ranges)],blur=\(blurID)"
+        }.joined(separator: ";")
+        Log.capture.notice(
+            "Capture-flow sample preview display=\(self.display.id, privacy: .public) fullscreenSnapshots=\(fullscreenCount, privacy: .public) occluded=\(occludedCount, privacy: .public) blurred=\(blurredCount, privacy: .public) blurOpacity=0.45 layers=[\(layers, privacy: .public)] oldLayerCount=\(self.windowPreviewLayer.sublayers?.count ?? 0, privacy: .public)"
+        )
+    }
+
+    private func logPreviewLayerReplacement(oldCount: Int, visible: [WindowSnapshot]) {
+        let actualLayers = (windowPreviewLayer.sublayers ?? []).map { layer in
+            let children = (layer.sublayers ?? []).map { child in
+                "\(child.name ?? "unnamed"):contents=\(child.contents != nil),mask=\(child.mask != nil),opacity=\(child.opacity)"
+            }.joined(separator: ",")
+            return "\(layer.name ?? "unnamed"):frame=\(NSStringFromRect(layer.frame)),children=[\(children)]"
+        }.joined(separator: ";")
+        Log.capture.debug(
+            "Capture-flow preview layers display=\(self.display.id, privacy: .public) cleared=\(oldCount, privacy: .public) created=\(visible.count, privacy: .public) actual=[\(actualLayers, privacy: .public)]"
+        )
     }
 
     var debugWindowPreviewFrames: [CGRect] { windowPreviewLayer.sublayers?.map(\.frame) ?? [] }

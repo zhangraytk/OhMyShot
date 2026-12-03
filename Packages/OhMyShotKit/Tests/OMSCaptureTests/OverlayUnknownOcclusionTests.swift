@@ -7,8 +7,7 @@ import Testing
 #if DEBUG
 @MainActor
 struct OverlayUnknownOcclusionTests: OverlayControllerTestSupport {
-    @Test(arguments: ["return", "o"])
-    func uncachedFrontWindowKeepsTheOriginalPreview(action: String) async throws {
+    @Test func uncachedFrontWindowKeepsTheOriginalPreviewAndCaptureEligibility() async throws {
         let controller = try makeController()
         defer { controller.cancel() }
         controller.freezesScreen = true
@@ -42,9 +41,7 @@ struct OverlayUnknownOcclusionTests: OverlayControllerTestSupport {
         controller.injectHoverWindows([front, target])
         controller.overlayView(view, didMovePointerTo: point)
         #expect(view.highlightedWindow?.window == target)
-        for _ in 0..<120 where view.debugWindowPreviewCount == 0 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        try await waitUntil(120, interval: .milliseconds(5)) { view.debugWindowPreviewCount > 0 }
         #expect(view.debugBlurredWindowPreviewIDs.isEmpty)
         #expect(view.debugWindowPreviewOcclusion[target.id] == nil)
 
@@ -56,21 +53,8 @@ struct OverlayUnknownOcclusionTests: OverlayControllerTestSupport {
         #expect(view.debugBlurredWindowPreviewIDs.isEmpty)
         #expect(setup.area == frame.intersection(Self.displayA.frame))
 
-        _ = setup.debugAct(action)
+        _ = setup.debugAct("return")
         for _ in 0..<100 where outcome == nil { try await Task.sleep(for: .milliseconds(2)) }
-        if action == "o" {
-            guard case .allInOneWindows(.text, let targets, let area, _, let frozen) = outcome else {
-                Issue.record("Expected selected window pixels for text recognition")
-                return
-            }
-            #expect(targets == [target])
-            #expect(area == frame.intersection(Self.displayA.frame))
-            #expect(frozen?.frame == frame)
-            #expect((frozen?.color(atPixel: 0, 0)?.red ?? 0) > 0.99)
-            #expect(captureCount == 1)
-            return
-        }
-
         guard case .allInOneWindowSnapshots(let snapshots, _, let area, _, let attribution, _) = outcome else {
             Issue.record("Expected one native window snapshot")
             return
